@@ -5,7 +5,7 @@ services:
     name: rsa-claim-api
     runtime: node
     plan: starter # the free plan sleeps after inactivity, which stops SLA timers and live tracking
-    region: singapore # closest Render region to India; pick the same region family as your Neon project
+    region: ohio # next to the database (Neon project is in AWS us-east-2 / Ohio). If you move Neon to Singapore, use singapore
     rootDir: .
     buildCommand: npm ci --workspace backend --workspace @rsa/shared --include-workspace-root=false
     startCommand: npm start --workspace backend
