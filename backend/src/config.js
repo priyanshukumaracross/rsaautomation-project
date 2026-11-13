@@ -22,7 +22,8 @@ export const config = Object.freeze({
     vendor: process.env.VENDOR_TOKEN_TTL || '12h',
     crm: process.env.CRM_TOKEN_TTL || '12h',
   },
-  corsOrigins: (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
+  // Exact site origins, e.g. https://rsavendorapp.vercel.app — spaces, quotes and trailing slashes are tolerated.
+  corsOrigins: (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '').replace(/\/+$/, '')).filter(Boolean),
   otpMode: process.env.OTP_MODE || 'dev',
   engine: {
     acceptMs: int(process.env.ACCEPT_SLA_SEC, 30) * 1000,

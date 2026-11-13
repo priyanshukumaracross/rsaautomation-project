@@ -15,6 +15,7 @@ export const corsOptions = {
   origin(origin, cb) {
     // Same-origin / curl / native → no Origin header. In dev every origin is fine (LAN phones, tunnels).
     if (!origin || !config.isProd || config.corsOrigins.includes(origin)) return cb(null, true);
+    log.warn(`CORS: blocked ${origin} — add it to CORS_ORIGINS (allowed: ${config.corsOrigins.join(', ') || 'none'})`);
     cb(new HttpError(403, 'cors', `Origin ${origin} is not allowed`));
   },
   credentials: false,

@@ -22,6 +22,11 @@ async function main() {
     else log.info(`WhatsApp OTP via Tata · template "${waConfig().template}" (${waConfig().lang})`);
   }
 
+  if (config.isProd) {
+    if (!config.corsOrigins.length) log.warn('CORS_ORIGINS is empty — browsers on the Vercel sites will be blocked. Set it to the three app URLs.');
+    else log.info(`CORS allowed origins: ${config.corsOrigins.join(', ')}`);
+  }
+
   const app = createApp();
   const server = http.createServer(app);
   attachSockets(server);
