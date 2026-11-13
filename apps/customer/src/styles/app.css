@@ -1,0 +1,30 @@
+/* Overrides that turn the prototype's demo stage into a real installable app. */
+html, body, #root { height: 100%; }
+html { height: 100dvh; }
+
+/* Desktop: phone frame centred (the prototype's side panels are gone). */
+.stage { display: flex; justify-content: center; align-items: center; }
+
+/* Phone / installed PWA: edge-to-edge, respect notches and the home indicator. */
+@media (max-width: 720px) {
+  .stage { display: block; height: 100dvh; }
+  .device { height: 100dvh !important; padding-top: env(safe-area-inset-top, 0px); }
+  .nav { padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
+  .sticky-cta { padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
+}
+@media (display-mode: standalone) { .sbar { display: none; } }
+
+/* Leaflet inside the prototype's map containers */
+.map { isolation: isolate; }
+.map .leaflet-container { position: absolute; inset: 0; }
+.mini-map .map { height: 100%; }
+.trk-map .map { height: 100%; }
+.map .eta-chip { z-index: 800; }
+
+/* Toast/banner are rendered by React outside #ovl */
+.toast, .banner { z-index: 1000; }
+.banner { cursor: pointer; }
+
+/* OTP input box states driven by React */
+.otp.bad .box { border-color: var(--bad); }
+.otp.ok .box { border-color: var(--ok); }

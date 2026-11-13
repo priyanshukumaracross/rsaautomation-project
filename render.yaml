@@ -1,0 +1,40 @@
+# Render Blueprint — API (Express + Socket.IO + dispatch engine).
+# New → Blueprint → pick this repo. Set the secret env vars in the dashboard when prompted.
+services:
+  - type: web
+    name: rsa-claim-api
+    runtime: node
+    plan: starter # the free plan sleeps after inactivity, which stops SLA timers and live tracking
+    region: singapore # closest Render region to India; pick the same region family as your Neon project
+    rootDir: .
+    buildCommand: npm ci --workspace backend --workspace @rsa/shared --include-workspace-root=false
+    startCommand: npm start --workspace backend
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false # Neon pooled connection string
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false # e.g. https://rsa-customer.vercel.app,https://rsa-vendor.vercel.app,https://rsa-crm.vercel.app
+      - key: OTP_MODE
+        value: whatsapp # customers log in with a WhatsApp OTP (Tata Omni)
+      - key: DEMO_OTP_MOBILES
+        value: "" # comma-separated demo numbers that skip WhatsApp; empty = no demo logins in production
+      - key: TATA_WA_URL
+        value: https://wb.omni.tatatelebusiness.com/whatsapp-cloud/messages
+      - key: TATA_WA_API_KEY
+        sync: false # Omni access token
+      - key: TATA_WA_AUTH
+        value: raw
+      - key: WA_OTP_TEMPLATE
+        value: otprsa191026
+      - key: WA_OTP_LANG
+        value: en
+      - key: AUTO_SEED
+        value: "true" # seeds demo data only when the database is empty

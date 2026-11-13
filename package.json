@@ -1,0 +1,34 @@
+{
+  "name": "rsa-claim-automation",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Across Assist RSA — automated case creation, vendor assignment, live tracking and closure. Customer PWA, Vendor PWA, CRM and API.",
+  "workspaces": [
+    "packages/*",
+    "backend",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,customer,vendor,crm -c blue,yellow,magenta,green \"npm:dev:api\" \"npm:dev:customer\" \"npm:dev:vendor\" \"npm:dev:crm\"",
+    "dev:api": "npm run dev -w backend",
+    "dev:customer": "npm run dev -w @rsa/customer",
+    "dev:vendor": "npm run dev -w @rsa/vendor",
+    "dev:crm": "npm run dev -w @rsa/crm",
+    "build": "npm run build -w @rsa/customer && npm run build -w @rsa/vendor && npm run build -w @rsa/crm",
+    "db:migrate": "npm run db:migrate -w backend",
+    "db:seed": "npm run db:seed -w backend",
+    "db:reset": "npm run db:reset -w backend",
+    "test": "npm test -w backend",
+    "urls": "node scripts/print-urls.mjs",
+    "tunnel": "node scripts/tunnel.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test:sla": "node scripts/sla-test.mjs",
+    "wa:test": "npm run wa:test -w backend --"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}

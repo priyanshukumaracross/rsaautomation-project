@@ -1,0 +1,16 @@
+{
+  "name": "@rsa/shared",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./icons": "./src/icons.js",
+    "./vite": "./src/vite.js",
+    "./livemap": "./src/livemap.js",
+    "./map.css": "./src/map.css"
+  },
+  "sideEffects": false
+}
