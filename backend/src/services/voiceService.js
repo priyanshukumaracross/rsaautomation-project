@@ -121,19 +121,28 @@ export async function startVendorWebCall(vendorId, caseId) {
     `SELECT a.id, a.distance_km, a.accept_deadline, vd.id AS vendor_id, vd.mobile, vd.org, c.issue, c.incident, v.make, v.model
        FROM assignments a JOIN vendors vd ON vd.id = a.vendor_id JOIN cases c ON c.id = a.case_id JOIN vehicles v ON v.id = c.vehicle_id
       WHERE a.case_id = $1 AND a.vendor_id = $2 AND a.status = 'offered' ORDER BY a.id DESC LIMIT 1`,
-    [caseId, Number(vendorId)],
+    [caseId, String(vendorId)],
   );
   if (!a) throw new HttpError(409, 'offer_closed', 'This offer is no longer open.');
+  // A spoken answer needs more than the 30 s tap window (mic permission, connect, hearing the case read out):
+  // answering by voice gives the partner at least VOICE_ACCEPT_WINDOW_SEC from now.
+  const ext = await db.one(
+    `UPDATE assignments SET accept_deadline = GREATEST(accept_deadline, now() + make_interval(secs => $2::double precision))
+      WHERE id = $1 AND status = 'offered' RETURNING accept_deadline`,
+    [a.id, Number(process.env.VOICE_ACCEPT_WINDOW_SEC) || 90],
+  );
+  if (!ext) throw new HttpError(409, 'offer_closed', 'This offer is no longer open.');
+  a.accept_deadline = ext.accept_deadline;
   const secs = Math.max(0, Math.round((new Date(a.accept_deadline).getTime() - Date.now()) / 1000));
   const vars = {
     call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
     service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: a.incident?.line1 || '', distance_km: String(a.distance_km ?? ''),
     accept_window_secs: String(secs), channel: 'web',
-    session_key: signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: Number(a.vendor_id), aid: Number(a.id) }),
+    session_key: signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), aid: Number(a.id) }),
   };
   const token = await conversationToken(V().vendorAgentId, `vendor-${a.vendor_id}`);
   log.info(`[voice] vendor web call · case ${caseId} · assignment ${a.id}`);
-  return { conversationToken: token, connectionType: 'webrtc', dynamicVariables: vars };
+  return { conversationToken: token, connectionType: 'webrtc', dynamicVariables: vars, acceptDeadline: new Date(a.accept_deadline).getTime() };
 }
 
 /* ------------------------------------------------------------------ *
@@ -405,7 +414,7 @@ const TOOLS = {
   /** Vendor acceptance call (vendor agent). */
   async vendor_decision(p) {
     const a = await db.one(`SELECT id, case_id, vendor_id, status FROM assignments WHERE id = $1`, [Number(p.session?.aid || p.assignment_id)]);
-    if (p.session && a && Number(a.vendor_id) !== Number(p.session.vid)) return { ok: false, say_hint: 'This offer is no longer open — thank them and end the call.' };
+    if (p.session && a && String(a.vendor_id) !== String(p.session.vid)) return { ok: false, say_hint: 'This offer is no longer open — thank them and end the call.' };
     if (!a || a.status !== 'offered') return { ok: false, say_hint: 'This offer is no longer open — thank them and end the call.' };
     if (p.accept) {
       await cases.acceptCase(a.vendor_id, a.case_id);

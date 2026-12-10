@@ -248,3 +248,41 @@ test('web voice calls: signed session key binds tools to the logged-in customer'
   assert.equal(noSess.error, 'session');
   assert.equal(voice.webCallsReady('customer'), false); // no ElevenLabs key in tests
 });
+
+test('vendor answers an offer by voice: window extended, session bound to the assignment', async () => {
+  const id = await newCase();
+  await db.query(`UPDATE assignments SET status = 'revoked', ended_at = now() WHERE case_id = $1 AND status IN ('offered','accepted')`, [id]);
+  const a = await db.one(
+    `INSERT INTO assignments (case_id, vendor_id, status, accept_deadline, distance_km, source) VALUES ($1, 'VND-1042', 'offered', now() + interval '10 seconds', 3.2, 'crm') RETURNING id`,
+    [id],
+  );
+  const v = config.voice;
+  const saved = { apiKey: v.apiKey, vendorAgentId: v.vendorAgentId };
+  const realFetch = globalThis.fetch;
+  Object.assign(v, { apiKey: 'k_test', vendorAgentId: 'agent_v' });
+  globalThis.fetch = async (url) => (String(url).includes('/v1/convai/conversation/token') ? new Response(JSON.stringify({ token: 'tok' }), { status: 200 }) : realFetch(url));
+  try {
+    const s = await voice.startVendorWebCall('VND-1042', id);
+    assert.equal(s.conversationToken, 'tok');
+    assert.ok(s.acceptDeadline - Date.now() > 80_000, 'accept window extended to ~90 s');
+    assert.ok(Number(s.dynamicVariables.accept_window_secs) >= 80);
+    assert.equal(voice.readSession(s.dynamicVariables.session_key).aid, a.id);
+    // Another partner can't start a call on this offer.
+    await assert.rejects(voice.startVendorWebCall('VND-2087', id), /no longer open/);
+    // The agent's tool records the answer for exactly this partner + assignment.
+    const r = await voice.runTool('vendor_decision', { session_key: s.dynamicVariables.session_key, conversation_id: 'conv_vendor_1', accept: false, reason: 'busy' });
+    assert.equal(r.ok, true);
+    assert.equal((await db.one('SELECT status FROM assignments WHERE id = $1', [a.id])).status, 'rejected');
+  } finally {
+    Object.assign(v, saved);
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('interaction meta merges as an object even when a write has no meta', async () => {
+  await journey.logInteraction({ extId: 'el:meta_test', phone: '9999999999', channel: 'voice', meta: { a: 1 } });
+  await journey.logInteraction({ extId: 'el:meta_test', phone: '9999999999', channel: 'voice' });
+  await journey.logInteraction({ extId: 'el:meta_test', phone: '9999999999', channel: 'voice', meta: { b: 2 } });
+  const r = await db.one(`SELECT meta FROM interactions WHERE ext_id = 'el:meta_test'`);
+  assert.deepEqual(r.meta, { a: 1, b: 2 });
+});

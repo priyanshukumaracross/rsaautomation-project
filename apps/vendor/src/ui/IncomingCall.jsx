@@ -66,7 +66,7 @@ export function CallHost() {
   // Ring for each new offer that still has time left.
   useEffect(() => {
     if (!available) return;
-    const offer = cases.filter((c) => c.status === 'offered' && c.acceptDeadline - Date.now() > 5000).sort((a, b) => a.acceptDeadline - b.acceptDeadline)[0];
+    const offer = cases.filter((c) => c.status === 'offered' && c.acceptDeadline - Date.now() > 8000).sort((a, b) => a.acceptDeadline - b.acceptDeadline)[0];
     if (offer) useCall.getState().ring(offer.id, offer.assignmentId);
   }, [cases, available]);
 
@@ -108,7 +108,12 @@ export function CallHost() {
 }
 
 function ActiveCall({ caseId, c }) {
-  const getSession = useCallback(() => api.post(`/api/vendor/cases/${encodeURIComponent(caseId)}/voice-call`, {}), [caseId]);
+  const getSession = useCallback(async () => {
+    const session = await api.post(`/api/vendor/cases/${encodeURIComponent(caseId)}/voice-call`, {});
+    // The API gives a spoken answer a longer window: refresh the case so every countdown shows it.
+    api.get(`/api/vendor/cases/${encodeURIComponent(caseId)}`).then((c) => useV.getState().upsertCase(c)).catch(() => {});
+    return session;
+  }, [caseId]);
   const call = useVoiceCall(getSession);
   const started = useRef(false);
   const [closing, setClosing] = useState(false);

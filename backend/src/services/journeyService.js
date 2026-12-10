@@ -486,11 +486,12 @@ export async function logInteraction(i) {
        duration_sec = COALESCE(EXCLUDED.duration_sec, interactions.duration_sec), transcript = COALESCE(EXCLUDED.transcript, interactions.transcript),
        recording_url = COALESCE(EXCLUDED.recording_url, interactions.recording_url), summary = COALESCE(EXCLUDED.summary, interactions.summary),
        sentiment = COALESCE(EXCLUDED.sentiment, interactions.sentiment), intent = COALESCE(EXCLUDED.intent, interactions.intent),
-       drop_flag = interactions.drop_flag OR EXCLUDED.drop_flag, meta = COALESCE(interactions.meta, '{}'::jsonb) || COALESCE(EXCLUDED.meta, '{}'::jsonb)
+       drop_flag = interactions.drop_flag OR EXCLUDED.drop_flag, meta = (CASE WHEN jsonb_typeof(interactions.meta) = 'object' THEN interactions.meta ELSE '{}'::jsonb END)
+         || (CASE WHEN jsonb_typeof(EXCLUDED.meta) = 'object' THEN EXCLUDED.meta ELSE '{}'::jsonb END)
      RETURNING *`,
     [i.extId || null, i.caseId || null, cu?.id || null, phone, channel, i.direction === 'out' ? 'out' : 'in', i.startedAt || null, i.endedAt || null,
       i.durationSec ?? null, i.transcript ? String(i.transcript).slice(0, 60000) : null, i.recordingUrl || null, i.summary ? String(i.summary).slice(0, 1000) : null,
-      i.sentiment || null, i.intent || null, i.dropFlag ?? null, json(i.meta || null)],
+      i.sentiment || null, i.intent || null, i.dropFlag ?? null, i.meta ? json(i.meta) : null],
   );
   const name = row.ended_at ? 'interaction.ended' : 'interaction.started';
   if (row.case_id) {
