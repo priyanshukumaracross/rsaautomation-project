@@ -149,9 +149,39 @@ async function el(method, p, body) {
 }
 
 const read = (f) => fs.readFileSync(path.join(here, '..', 'voice', f), 'utf8');
+
+// Fail early on the common mix-up of pasting an agent id ("agent_…") as the voice id. Anything else is only a
+// warning: keys limited to Agents can't read /v1/voices, and agent creation validates the voice anyway.
+if (apply) {
+  const vid = String(env.ELEVENLABS_VOICE_ID).trim();
+  if (vid.startsWith('agent_')) {
+    console.error(`ELEVENLABS_VOICE_ID "${vid}" is an agent id. In ElevenLabs open Voices → My Voices → ⋯ on the voice → Copy voice ID.`);
+    process.exit(1);
+  }
+  const r = await fetch(`${BASE}/v1/voices/${encodeURIComponent(vid)}`, { headers: { 'xi-api-key': env.ELEVENLABS_API_KEY } }).catch(() => null);
+  if (r && !r.ok) {
+    const d = await r.json().catch(() => ({}));
+    console.warn(`Note: could not look up voice ${vid} (${r.status} ${d.detail?.status || d.detail?.message || ''}) — continuing; agent creation will confirm it.`);
+  }
+}
+
+// Re-runs reuse (and update) the tools created earlier instead of making duplicates.
+let existing = new Map();
+if (apply) {
+  const res = await fetch(`${BASE}/v1/convai/tools`, { headers: { 'xi-api-key': env.ELEVENLABS_API_KEY } });
+  const data = await res.json().catch(() => ({}));
+  for (const t of data.tools || []) if (t?.tool_config?.name && t.id && !existing.has(t.tool_config.name)) existing.set(t.tool_config.name, t.id);
+}
+async function upsertTool(t) {
+  const id = existing.get(t.name);
+  if (!id) return (await el('POST', '/v1/convai/tools', { tool_config: t })).id;
+  await el('PATCH', `/v1/convai/tools/${id}`, { tool_config: t }).catch((e) => console.warn(`  (kept existing ${t.name}: ${e.message.slice(0, 120)})`));
+  console.log(`  reused tool ${t.name}`);
+  return id;
+}
 const ids = { customer: [], vendor: [] };
-for (const t of CUSTOMER_TOOLS) ids.customer.push((await el('POST', '/v1/convai/tools', { tool_config: t })).id);
-for (const t of VENDOR_TOOLS) ids.vendor.push((await el('POST', '/v1/convai/tools', { tool_config: t })).id);
+for (const t of CUSTOMER_TOOLS) ids.customer.push(await upsertTool(t));
+for (const t of VENDOR_TOOLS) ids.vendor.push(await upsertTool(t));
 
 const customer = await el('POST', '/v1/convai/agents/create', agentBody({
   name: 'Across Assist — Helpline (Neha)', prompt: read('agent-prompt.md'), toolIds: ids.customer, transfer: true, placeholders: CUSTOMER_PLACEHOLDERS,

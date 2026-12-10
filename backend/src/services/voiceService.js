@@ -47,7 +47,9 @@ const extId = (conversationId) => (conversationId ? `el:${conversationId}` : nul
  * so it survives an API restart mid-call.
  * ------------------------------------------------------------------ */
 const SESSION_TTL_MS = 2 * 3600_000;
-const sessionSig = (body) => crypto.createHmac('sha256', `voice-session:${config.jwtSecret}`).update(body).digest('base64url').slice(0, 32);
+// Keyed on VOICE_TOOL_SECRET (shared by every API that serves the tools, e.g. a local API starting the call and
+// Render answering the tools); falls back to the JWT secret when voice isn't configured.
+const sessionSig = (body) => crypto.createHmac('sha256', `voice-session:${V().toolSecret || config.jwtSecret}`).update(body).digest('base64url').slice(0, 32);
 
 export function signSession(data) {
   const body = Buffer.from(JSON.stringify({ ...data, exp: Date.now() + SESSION_TTL_MS })).toString('base64url');
