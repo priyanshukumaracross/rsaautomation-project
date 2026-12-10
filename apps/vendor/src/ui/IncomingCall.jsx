@@ -1,0 +1,164 @@
+/**
+ * "Across Assist calling…" — every new offer rings like a phone call inside the Vendor App (free, online only).
+ * Answer starts the partner voice agent (ElevenLabs), which reads the case details and records accept / decline.
+ * Lives at app level so the call keeps going when the offer turns into "accepted" underneath it.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { create } from 'zustand';
+import { SERVICES } from '@rsa/shared';
+import { useV } from '../store.js';
+import { api } from '../lib/api.js';
+import { SND, vib } from '../lib/sound.js';
+import { useVoiceCall, fmtSecs } from '../lib/voiceCall.js';
+import { Ic, cx, cd, useNow } from './kit.jsx';
+
+let voiceAvail = null; // null = not checked yet
+const checkVoice = () =>
+  voiceAvail !== null
+    ? Promise.resolve(voiceAvail)
+    : api.get('/api/vendor/voice').then((r) => (voiceAvail = !!r.available)).catch(() => (voiceAvail = false));
+
+/** caseId being rung / talked about; `handled` = assignments already rung (never ring twice). */
+export const useCall = create((set, get) => ({
+  available: false,
+  ringing: null,
+  active: null,
+  handled: new Set(),
+  ring(caseId, assignmentId) {
+    const { handled, ringing, active } = get();
+    if (handled.has(assignmentId) || ringing || active) return;
+    handled.add(assignmentId);
+    set({ ringing: caseId });
+  },
+  answer(caseId) {
+    set({ ringing: null, active: caseId });
+  },
+  decline() {
+    set({ ringing: null });
+  },
+  done() {
+    set({ active: null });
+  },
+}));
+
+/** Answer an offer by voice from the offer screen (after declining the ring, or when it never rang). */
+export const callAboutOffer = (caseId) => useCall.getState().answer(caseId);
+
+function ringTone() {
+  if (!SND.ok()) return;
+  // Classic two-burst phone ring.
+  [0, 0.5].forEach((s) => {
+    for (let i = 0; i < 8; i++) SND.tone(i % 2 ? 440 : 480, s + i * 0.05, 0.05, 'sine', 0.16);
+  });
+  vib([400, 200, 400]);
+}
+
+export function CallHost() {
+  const cases = useV((s) => s.cases);
+  const token = useV((s) => s.token);
+  const { available, ringing, active } = useCall();
+  useNow(1000);
+
+  useEffect(() => {
+    if (token) checkVoice().then((ok) => useCall.setState({ available: ok }));
+  }, [token]);
+
+  // Ring for each new offer that still has time left.
+  useEffect(() => {
+    if (!available) return;
+    const offer = cases.filter((c) => c.status === 'offered' && c.acceptDeadline - Date.now() > 5000).sort((a, b) => a.acceptDeadline - b.acceptDeadline)[0];
+    if (offer) useCall.getState().ring(offer.id, offer.assignmentId);
+  }, [cases, available]);
+
+  const ringCase = ringing ? cases.find((c) => c.id === ringing) : null;
+  // Stop ringing once the offer is answered on screen, expires or is withdrawn.
+  useEffect(() => {
+    if (ringing && (!ringCase || ringCase.status !== 'offered' || ringCase.acceptDeadline <= Date.now())) useCall.getState().decline();
+  });
+  useEffect(() => {
+    if (!ringing) return;
+    ringTone();
+    const i = setInterval(ringTone, 2500);
+    return () => clearInterval(i);
+  }, [ringing]);
+
+  if (active) return <ActiveCall caseId={active} c={cases.find((x) => x.id === active)} />;
+  if (!ringCase) return null;
+  const svc = SERVICES[ringCase.svc];
+  return (
+    <div className="incall" role="alertdialog" aria-modal="true" aria-label="Incoming call from Across Assist">
+      <div className="incall-h">
+        <div className="incall-av ring"><Ic n="headset" c="l" /></div>
+        <div className="incall-name">Across Assist</div>
+        <div className="incall-st">Calling about a new case…</div>
+      </div>
+      <div className="incall-case">
+        <b>{svc?.t}</b>
+        <span>{ringCase.vehicle.make} {ringCase.vehicle.model} · {ringCase.distKm} km away</span>
+        <span className="sm">{ringCase.incident.l1}</span>
+        <span className="cd-chip">{cd(ringCase.acceptDeadline - Date.now())} to accept</span>
+      </div>
+      <div className="incall-b">
+        <div><button className="incall-btn decline" onClick={() => useCall.getState().decline()} aria-label="Decline call"><Ic n="phone" /></button><small>Decline</small></div>
+        <div><button className="incall-btn answer" onClick={() => { SND.unlock(); useCall.getState().answer(ringCase.id); }} aria-label="Answer call"><Ic n="phone" /></button><small>Answer</small></div>
+      </div>
+      <p className="xs incall-note">Decline just stops the ringing — the offer stays open on screen.</p>
+    </div>
+  );
+}
+
+function ActiveCall({ caseId, c }) {
+  const getSession = useCallback(() => api.post(`/api/vendor/cases/${encodeURIComponent(caseId)}/voice-call`, {}), [caseId]);
+  const call = useVoiceCall(getSession);
+  const started = useRef(false);
+  const [closing, setClosing] = useState(false);
+  const { state, speaking, muted, error, secs, lines, start, end, toggleMute } = call;
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    start();
+  }, [start]);
+
+  // Close shortly after the call ends (the agent ends it after recording the answer).
+  useEffect(() => {
+    if (state !== 'ended' || closing) return;
+    setClosing(true);
+    const t = setTimeout(() => useCall.getState().done(), 1500);
+    return () => clearTimeout(t);
+  }, [state, closing]);
+
+  const last = lines.slice(-3);
+  const svc = c ? SERVICES[c.svc] : null;
+  return (
+    <div className="incall" role="dialog" aria-modal="true" aria-label="Call with Across Assist">
+      <div className="incall-h">
+        <div className={cx('incall-av', state === 'live' && speaking && 'talk')}><Ic n="headset" c="l" /></div>
+        <div className="incall-name">Across Assist</div>
+        <div className="incall-st" aria-live="polite">
+          {state === 'connecting' ? 'Connecting…' : state === 'live' ? `${speaking ? 'Speaking' : 'Listening'} · ${fmtSecs(secs)}` : state === 'ended' ? `Call ended · ${fmtSecs(secs)}` : 'Call failed'}
+        </div>
+      </div>
+      <div className="incall-case">
+        {svc && <b>{svc.t}</b>}
+        {c && <span>{c.vehicle.make} {c.vehicle.model} · {c.distKm} km away</span>}
+        {c?.status === 'offered' && <span className="cd-chip">{cd(c.acceptDeadline - Date.now())} to accept</span>}
+        {c && c.status !== 'offered' && <span className="cd-chip ok">{c.status === 'accepted' ? 'Accepted ✓ — dispatch in the app' : c.status === 'cancelled' ? 'Offer closed' : 'Updated'}</span>}
+      </div>
+      <div className="incall-cap">
+        {last.map((l, i) => <p key={i} className={l.who}>{l.text}</p>)}
+        {error && <p className="err" role="alert">{error}</p>}
+      </div>
+      <div className="incall-b">
+        {state === 'error' || state === 'ended' ? (
+          <button className="btn btn-accept" onClick={() => useCall.getState().done()}>Back to the case</button>
+        ) : (
+          <>
+            <div><button className={cx('incall-btn', muted && 'on')} onClick={toggleMute} disabled={state !== 'live'} aria-pressed={muted} aria-label={muted ? 'Unmute' : 'Mute'}><Ic n={muted ? 'mute' : 'sound'} /></button><small>{muted ? 'Unmute' : 'Mute'}</small></div>
+            <div><button className="incall-btn decline" onClick={end} aria-label="End call"><Ic n="phone" /></button><small>End</small></div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

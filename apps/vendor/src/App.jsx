@@ -6,6 +6,7 @@ import { SND } from './lib/sound.js';
 import { i18nWatch, setLangValue, getLang } from './lib/i18n.js';
 import { startTracking } from './lib/tracking.js';
 import { Ic, SheetHost, ToastHost, BannerHost, StatusBadge, cd, useNow } from './ui/kit.jsx';
+import { CallHost } from './ui/IncomingCall.jsx';
 import { Login, Home, Cases, CaseDetail, Alerts, Profile, openPendingOffer } from './screens/main.jsx';
 import { Job } from './screens/job.jsx';
 import { Vcrf, Report } from './screens/vcrf.jsx';
@@ -192,7 +193,7 @@ export default function App() {
         </div>
         {token && NAV_SCREENS.includes(screen) && <Nav />}
         {token && ['cases', 'alerts', 'profile', 'case'].includes(screen) && <CaseBar />}
-        <div id="ovl"><SheetHost /><BannerHost />
+        <div id="ovl"><SheetHost /><BannerHost />{token && <CallHost />}
           {needUnlock && SND.locked && <button className="snd-unlock" onClick={() => { SND.unlock(); setNeedUnlock(false); }}><Ic n="sound" c="s" /><span>Tap to turn on sound alerts for new cases</span></button>}
         </div>
         <ToastHost />

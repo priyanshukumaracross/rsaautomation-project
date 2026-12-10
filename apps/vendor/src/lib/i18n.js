@@ -120,7 +120,7 @@ const HI = {
 'Only 1 minute remaining to dispatch the vehicle. Failure to dispatch within the stipulated time will result in the case being reassigned to another service partner.':'वाहन भेजने के लिए केवल 1 मिनट बचा है। तय समय में वाहन न भेजने पर केस किसी अन्य सर्विस पार्टनर को दे दिया जाएगा।',
 'customer notified':'ग्राहक को सूचना भेजी गई','Sector 42':'सेक्टर 42',
 /* voice offer */
-'Answer by voice':'आवाज़ से जवाब दें','Talk to our assistant — say yes or no and your ETA, hands-free.':'हमारे असिस्टेंट से बात करें — हाँ या ना और पहुँचने का समय बताएं, बिना हाथ लगाए।','Connecting…':'कनेक्ट हो रहा है…','Listening':'सुन रहे हैं','Assistant speaking':'असिस्टेंट बोल रहा है',
+'Calling about a new case…':'एक नए केस के बारे में कॉल…','Decline':'अस्वीकार','Answer':'उठाएं','Decline just stops the ringing — the offer stays open on screen.':'अस्वीकार करने से सिर्फ घंटी बंद होगी — ऑफ़र स्क्रीन पर खुला रहेगा।','Mute':'म्यूट','Unmute':'अनम्यूट','End':'समाप्त','Back to the case':'केस पर वापस','Accepted ✓ — dispatch in the app':'स्वीकार ✓ — ऐप में वाहन भेजें','Offer closed':'ऑफ़र बंद','Answer by voice':'आवाज़ से जवाब दें','Talk to our assistant — say yes or no and your ETA, hands-free.':'हमारे असिस्टेंट से बात करें — हाँ या ना और पहुँचने का समय बताएं, बिना हाथ लगाए।','Connecting…':'कनेक्ट हो रहा है…','Listening':'सुन रहे हैं','Assistant speaking':'असिस्टेंट बोल रहा है',
 };
 const HI_DUR = s=>s; /* durations are formatted natively below */
 /* patterns for text that carries live values; $n placeholders are translated recursively when wrapped in {} */

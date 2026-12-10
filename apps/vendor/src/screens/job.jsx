@@ -3,9 +3,7 @@ import { acceptTotal, dispatchTotal, acceptWarn, dispatchWarn, win, awaitingMove
 import { useV, myCase, INPROG } from '../store.js';
 import { Ic, st, cx, Plate, Swipe, cd, fT, fDur, gmapsUrl, mapsQ, useNow } from '../ui/kit.jsx';
 import { VMap } from '../ui/VMap.jsx';
-import { useCallback, useEffect, useState } from 'react';
-import { api } from '../lib/api.js';
-import { useVoiceCall, fmtSecs } from '../lib/voiceCall.js';
+import { useCall, callAboutOffer } from '../ui/IncomingCall.jsx';
 import { accept, rejectSheet, dispatchSheet, releaseSheet, advanceStatus, dspErrors, cleanName, cleanPlate, cleanMob } from '../actions.jsx';
 
 /* ---------------- VCRF state helpers ---------------- */
@@ -104,39 +102,14 @@ export function Job({ p }) {
   return <JobCancelled c={c} />;
 }
 
-/* ---------------- Answer an offer by voice (AI agent, in the app) ---------------- */
-let voiceAvail = null; // null = unknown; cached per page load
-function useVoiceAvailable() {
-  const [ok, setOk] = useState(voiceAvail);
-  useEffect(() => {
-    if (voiceAvail !== null) return;
-    api.get('/api/vendor/voice').then((r) => setOk((voiceAvail = !!r.available))).catch(() => setOk((voiceAvail = false)));
-  }, []);
-  return ok;
-}
-
+/* ---------------- Answer an offer by voice (rings as an in-app call; this button re-opens it) ---------------- */
 function VoiceOffer({ c }) {
-  const ok = useVoiceAvailable();
-  const call = useVoiceCall(useCallback(() => api.post(`/api/vendor/cases/${encodeURIComponent(c.id)}/voice-call`, {}), [c.id]));
-  if (!ok) return null;
-  const { state, speaking, muted, error, secs, lines, start, end, toggleMute } = call;
-  const last = lines[lines.length - 1];
-  if (state === 'idle' || state === 'ended' || state === 'error') {
-    return (
-      <div className="sec-card voice-offer">
-        <button className="btn btn-voice" onClick={() => start()}><Ic n="phone" c="s" /> Answer by voice</button>
-        <small className="xs muted">{error || (state === 'ended' ? `Call ended · ${fmtSecs(secs)}` : 'Talk to our assistant — say yes or no and your ETA, hands-free.')}</small>
-      </div>
-    );
-  }
+  const { available, active } = useCall();
+  if (!available || active) return null;
   return (
-    <div className="sec-card voice-offer live" role="status" aria-live="polite">
-      <div className="row between"><b>{state === 'connecting' ? 'Connecting…' : `${speaking ? 'Assistant speaking' : 'Listening'} · ${fmtSecs(secs)}`}</b>
-        <div className="row" style={{ gap: 8 }}>
-          <button className={cx('icon-btn', muted && 'on')} onClick={toggleMute} disabled={state !== 'live'} aria-pressed={muted} aria-label={muted ? 'Unmute' : 'Mute'}><Ic n={muted ? 'mute' : 'sound'} /></button>
-          <button className="icon-btn end" onClick={end} aria-label="End call"><Ic n="x" /></button>
-        </div></div>
-      {last && <p className="sm" style={{ margin: '8px 0 0' }}>{last.who === 'ai' ? '🤖 ' : '🗣 '}{last.text}</p>}
+    <div className="sec-card voice-offer">
+      <button className="btn btn-voice" onClick={() => callAboutOffer(c.id)}><Ic n="phone" c="s" /> Answer by voice</button>
+      <small className="xs muted">Talk to our assistant — say yes or no and your ETA, hands-free.</small>
     </div>
   );
 }
