@@ -284,6 +284,9 @@ export const EVENTS = Object.freeze({
   CRM_CASE: 'crm:case', // CRM: summary row changed
   CRM_EVENT: 'crm:event', // CRM: audit event
   CRM_VENDOR: 'crm:vendor', // CRM: vendor online / location changed
+  CRM_WA: 'crm:wa', // CRM: WhatsApp live-chat conversation / message
+  CRM_TASK: 'crm:task', // CRM: human-queue task opened / taken / closed (automation journey)
+  CHAT_MESSAGE: 'chat:message', // customer: message from the AI assistant / agent (in-house chat app)
   SUBSCRIBE_CASE: 'subscribe:case',
   UNSUBSCRIBE_CASE: 'unsubscribe:case',
   VENDOR_LOCATION: 'vendor:location', // vendor -> server GPS ping

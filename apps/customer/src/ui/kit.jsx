@@ -176,6 +176,9 @@ export function callSheet(name, num, sub = '') {
   );
 }
 
+/** WhatsApp bot number (VITE_WHATSAPP_NUMBER, e.g. 919876543210). Unset → the WhatsApp option is hidden. */
+const WA_NUMBER = String(import.meta.env.VITE_WHATSAPP_NUMBER || '').replace(/\D/g, '').replace(/^(\d{10})$/, '91$1');
+
 export function helplineSheet(reason = '') {
   const { openSheet, showToast, closeSheet } = app();
   openSheet(
@@ -189,6 +192,13 @@ export function helplineSheet(reason = '') {
           <Ic n="right" c="s chev" />
         </a>
       ))}
+      {WA_NUMBER && (
+        <a className="li" style={st('border:1px solid var(--line);border-radius:16px')} href={`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent('Hi')}`} target="_blank" rel="noopener noreferrer">
+          <span className="ico" style={st('background:#E3F7EA;color:#128C4A')}><Ic n="msg" c="s" /></span>
+          <div className="grow"><b style={{ fontSize: 16 }}>Chat on WhatsApp</b><div className="xs muted">Request help, track your case or talk to an agent</div></div>
+          <Ic n="right" c="s chev" />
+        </a>
+      )}
       <div className="row xs muted" style={st('--g:8px')}><Ic n="mail" c="xs" /><span>{HELP.email}</span></div>
       <button className="btn btn-ghost" onClick={closeSheet}>Close</button>
     </div>,

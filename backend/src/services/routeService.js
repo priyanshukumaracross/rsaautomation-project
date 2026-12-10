@@ -48,6 +48,39 @@ function osrm(path) {
 
 const minutes = (sec) => Math.max(1, Math.round((sec * config.routing.trafficFactor) / 60));
 
+/** Douglas–Peucker on [lat,lng] points; tolerance in metres. Keeps every bend that matters on a street map. */
+function simplify(pts, tolM = 3) {
+  if (pts.length < 3) return pts;
+  const k = 111_320;
+  const cos = Math.cos((pts[0][0] * Math.PI) / 180);
+  const xy = pts.map(([la, ln]) => [ln * k * cos, la * k]);
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const [ax, ay] = xy[a];
+    const [bx, by] = xy[b];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len = Math.hypot(dx, dy) || 1;
+    let far = -1;
+    let farD = tolM;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs(dy * xy[i][0] - dx * xy[i][1] + bx * ay - by * ax) / len;
+      if (d > farD) {
+        farD = d;
+        far = i;
+      }
+    }
+    if (far > 0) {
+      keep[far] = 1;
+      stack.push([a, far], [far, b]);
+    }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
 function airRoute(from, to) {
   const km = +(haversineKm(from, to) * 1.3).toFixed(1);
   return { km, min: etaMinutes(km), points: [[r5(from.lat), r5(from.lng)], [r5(to.lat), r5(to.lng)]], source: 'air' };
@@ -58,13 +91,13 @@ export async function route(from, to) {
   const k = key([from, to]);
   const hit = cache.get(k);
   if (hit && Date.now() - hit.at < TTL) return hit.v;
-  const d = await osrm(`/route/v1/driving/${from.lng},${from.lat};${to.lng},${to.lat}?overview=simplified&geometries=geojson&alternatives=false&steps=false`);
+  const d = await osrm(`/route/v1/driving/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson&alternatives=false&steps=false`);
   const r = d?.routes?.[0];
   if (!r) return airRoute(from, to);
   const v = {
     km: +(r.distance / 1000).toFixed(1),
     min: minutes(r.duration),
-    points: r.geometry.coordinates.map(([lng, lat]) => [r5(lat), r5(lng)]),
+    points: simplify(r.geometry.coordinates.map(([lng, lat]) => [r5(lat), r5(lng)])),
     source: 'osrm',
   };
   if (cache.size > 3000) cache.delete(cache.keys().next().value);

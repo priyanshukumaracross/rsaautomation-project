@@ -34,3 +34,10 @@ html { height: 100dvh; }
 .mini-map { isolation: isolate; position: relative; overflow: hidden; }
 .mini-map .map-tag, .trip-map .map-tag { z-index: 500; }
 #ovl .banner { z-index: 1000; }
+
+/* answer an offer by voice */
+.voice-offer{display:flex;flex-direction:column;gap:8px}
+.btn-voice{background:var(--surface);color:var(--ink);border:1.5px solid var(--line, #DDE3EC)}
+.voice-offer.live{border:1.5px solid var(--go)}
+.voice-offer .icon-btn.on{background:var(--ink);color:#fff}
+.voice-offer .icon-btn.end{background:var(--bad);color:#fff}

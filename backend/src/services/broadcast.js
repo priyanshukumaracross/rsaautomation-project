@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { EVENTS } from '@rsa/shared';
 import { toCustomer, toVendor, toCrm } from '../realtime/hub.js';
 import { CASE_SELECT, toCustomerCase, toVendorCase, toCrmCase } from './serializers.js';
+import { syncCaseToWhatsApp } from './botService.js';
 
 export async function loadCase(id, exec = db) {
   return exec.one(`${CASE_SELECT} WHERE c.id = $1`, [id]);
@@ -13,6 +14,8 @@ export async function broadcastCase(id) {
   toCustomer(c.customer_id, EVENTS.CASE_UPDATE, toCustomerCase(c));
   toCrm(EVENTS.CRM_CASE, toCrmCase(c));
   if (c.assignment_row) toVendor(c.assignment_row.vendor_id, EVENTS.CASE_UPDATE, toVendorCase(c.assignment_row, c));
+  // WhatsApp status update (no-op unless the bot is connected and the case has a WhatsApp number).
+  syncCaseToWhatsApp(c).catch(() => {});
 }
 
 export async function broadcastAssignment(assignmentId) {

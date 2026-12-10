@@ -6,7 +6,8 @@
   "workspaces": [
     "packages/*",
     "backend",
-    "apps/*"
+    "apps/*",
+    "whatsapp-bot"
   ],
   "engines": {
     "node": ">=20.11"
@@ -17,7 +18,7 @@
     "dev:customer": "npm run dev -w @rsa/customer",
     "dev:vendor": "npm run dev -w @rsa/vendor",
     "dev:crm": "npm run dev -w @rsa/crm",
-    "build": "npm run build -w @rsa/customer && npm run build -w @rsa/vendor && npm run build -w @rsa/crm",
+    "build": "npm run build -w @rsa/customer && npm run build -w @rsa/vendor && npm run build -w @rsa/crm && npm run build -w @rsa/chat",
     "db:migrate": "npm run db:migrate -w backend",
     "db:seed": "npm run db:seed -w backend",
     "db:reset": "npm run db:reset -w backend",
@@ -26,7 +27,11 @@
     "tunnel": "node scripts/tunnel.mjs",
     "smoke": "node scripts/smoke.mjs",
     "test:sla": "node scripts/sla-test.mjs",
-    "wa:test": "npm run wa:test -w backend --"
+    "wa:test": "npm run wa:test -w backend --",
+    "dev:bot": "npm run dev -w whatsapp-bot",
+    "test:bot": "npm run test:flow -w whatsapp-bot",
+    "test:bot-e2e": "node scripts/bot-e2e.mjs",
+    "dev:chat": "npm run dev -w @rsa/chat"
   },
   "devDependencies": {
     "concurrently": "^10.0.7"

@@ -30,7 +30,7 @@ const HI = {
 /* offer */
 'New case assigned':'नया केस आवंटित','to accept':'स्वीकार करने को','Time left to accept':'स्वीकार करने का बचा समय','Back to home (timer keeps running)':'होम पर जाएं (टाइमर चलता रहेगा)','Only 30 seconds remaining! Please accept or reject this case immediately.':'केवल 30 सेकंड बचे हैं! कृपया इस केस को तुरंत स्वीकार या अस्वीकार करें।',
 'Incident location':'घटना स्थल','Vehicle location':'वाहन का स्थान','Drop location':'ड्रॉप स्थान','Open in Google Maps':'Google Maps में खोलें','Map preview · Google Maps with API key':'मैप प्रीव्यू · API key के साथ Google Maps','Case details':'केस विवरण','Case ID':'केस ID','Service':'सेवा','Case created':'केस बना','Assigned to you':'आपको आवंटित','Plan benefit':'प्लान लाभ','covered':'कवर है',
-'Breakdown / incident description':'खराबी / घटना का विवरण','Customer remarks':'ग्राहक की टिप्पणी','Customer':'ग्राहक','Vehicle':'वाहन','Full number shown after you accept':'स्वीकार करने के बाद पूरा नंबर दिखेगा','Reject':'अस्वीकार','Accept case':'केस स्वीकारें',
+'Breakdown / incident description':'खराबी / घटना का विवरण','Customer remarks':'ग्राहक की टिप्पणी','Booked on WhatsApp':'WhatsApp पर बुक','Booked via AI chat':'AI चैट से बुक','Chat updates':'चैट अपडेट','The customer gets your status updates (accepted, on the way, reached, completed) in their chat automatically.':'आपके स्टेटस अपडेट (स्वीकार, रास्ते में, पहुँचे, पूरा) ग्राहक को चैट में अपने-आप भेजे जाते हैं।',"Customer's report (AI assistant)":'ग्राहक की रिपोर्ट (AI असिस्टेंट)','Summary':'सारांश','Customer may be in danger — reach them first.':'ग्राहक खतरे में हो सकता है — पहले उन तक पहुँचें।','Customer':'ग्राहक','Vehicle':'वाहन','Full number shown after you accept':'स्वीकार करने के बाद पूरा नंबर दिखेगा','Reject':'अस्वीकार','Accept case':'केस स्वीकारें',
 'Reject this case?':'यह केस अस्वीकार करें?','The bot will reassign it to the next nearest partner straight away. Tell us why so we can route better.':'बॉट इसे तुरंत अगले नज़दीकी पार्टनर को दे देगा। कारण बताएं ताकि हम बेहतर रूटिंग कर सकें।','Reject case':'केस अस्वीकार करें','Go back':'वापस जाएं',
 'No vehicle available right now':'अभी कोई वाहन उपलब्ध नहीं','Incident location is too far':'घटना स्थल बहुत दूर है','Driver not available':'ड्राइवर उपलब्ध नहीं','Service type not supported':'यह सेवा उपलब्ध नहीं','Other':'अन्य',
 'Case accepted. Dispatch a vehicle within 10 minutes.':'केस स्वीकार किया। 10 मिनट के अंदर वाहन भेजें।','Case rejected. Across Assist will reassign it.':'केस अस्वीकार किया। Across Assist इसे किसी और को देगा।',
@@ -119,6 +119,8 @@ const HI = {
 'Accepted in':'स्वीकार में','Dispatched in':'डिस्पैच में','Respond':'जवाब दें','Open':'खोलें','Main':'मुख्य',
 'Only 1 minute remaining to dispatch the vehicle. Failure to dispatch within the stipulated time will result in the case being reassigned to another service partner.':'वाहन भेजने के लिए केवल 1 मिनट बचा है। तय समय में वाहन न भेजने पर केस किसी अन्य सर्विस पार्टनर को दे दिया जाएगा।',
 'customer notified':'ग्राहक को सूचना भेजी गई','Sector 42':'सेक्टर 42',
+/* voice offer */
+'Answer by voice':'आवाज़ से जवाब दें','Talk to our assistant — say yes or no and your ETA, hands-free.':'हमारे असिस्टेंट से बात करें — हाँ या ना और पहुँचने का समय बताएं, बिना हाथ लगाए।','Connecting…':'कनेक्ट हो रहा है…','Listening':'सुन रहे हैं','Assistant speaking':'असिस्टेंट बोल रहा है',
 };
 const HI_DUR = s=>s; /* durations are formatted natively below */
 /* patterns for text that carries live values; $n placeholders are translated recursively when wrapped in {} */

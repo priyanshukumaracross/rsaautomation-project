@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ISSUES, SERVICES, STAGES, PARTS, VCRF_TERMS, vehicleCategory, inr } from '@rsa/shared';
 import { useCrm } from '../store.js';
 import { api } from '../lib/api.js';
 import { Ic, cx, StatusBadge, OpsMap, MARKERS, Modal, fDT, fTime, fTimeS, ago, dur, useTick, partnerPosition, GpsBadge } from '../ui.jsx';
 import { remainingPath, routePoints } from '@rsa/shared/livemap';
+import { JourneyPanel } from './journey.jsx';
 
 const TABS = [['active', 'Active'], ['attention', 'Needs attention'], ['searching', 'Searching'], ['enroute', 'En route'], ['completed', 'Completed'], ['cancelled', 'Cancelled'], ['', 'All']];
 
@@ -48,7 +49,7 @@ export function Cases() {
               <td className="sm" style={{ maxWidth: 240 }}>{c.loc?.line1}</td>
               <td><StatusBadge c={c} /></td>
               <td>{c.vendor?.org || <span className="muted">—</span>}</td>
-              <td><span className="badge b-grey nodot">{c.source}</span></td>
+              <td><SourceBadge s={c.source} /></td>
             </tr>
           ))}
         </tbody></table>
@@ -62,6 +63,74 @@ export function Cases() {
 }
 
 const A_STATUS = { offered: ['b-or b-live', 'Offered'], accepted: ['b-pur', 'Accepted'], active: ['b-blue', 'Working'], completed: ['b-ok', 'Completed'], rejected: ['b-grey', 'Rejected'], accept_timeout: ['b-bad', 'No response in time'], dispatch_timeout: ['b-bad', 'Not dispatched in time'], no_movement: ['b-bad', 'Vehicle not moving'], released: ['b-grey', 'Released'], customer: ['b-grey', 'Customer cancelled'], revoked: ['b-grey', 'Revoked by CRM'] };
+
+const SRC = { whatsapp: ['b-ok', 'WhatsApp'], chat: ['b-ok', 'AI chat'], app: ['b-grey', 'app'], crm: ['b-grey', 'call centre'] };
+function SourceBadge({ s, via }) {
+  const [cls, t] = SRC[s] || ['b-grey', s];
+  return <span className={`badge nodot ${cls}`}>{via ? `via ${t}` : t}</span>;
+}
+
+/** What the customer told the AI assistant, and the full conversation. */
+function Intimation({ c }) {
+  const k = c.intake;
+  const [conv, setConv] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [err, setErr] = useState('');
+  const load = useCallback(() => {
+    setErr('');
+    return api.get(`/api/crm/whatsapp/conversation/${c.whatsapp}`).then(setConv).catch((e) => setErr(e.message));
+  }, [c.whatsapp]);
+  useEffect(() => {
+    if (open && c.whatsapp) load();
+  }, [open, load, c.whatsapp, c.status]);
+  return (
+    <div className="card">
+      <div className="card-h">
+        <h2>Claim intimation · {k.channel === 'chat' ? 'AI chat assistant' : 'WhatsApp assistant'}</h2>
+        <div className="row" style={{ '--g': '6px' }}>
+          {k.emergency && <span className="badge b-bad">Emergency</span>}
+          <span className="badge b-blue nodot">{k.language === 'hi' ? 'Hindi' : 'English'}</span>
+          <span className="xs muted">{fDT(k.at)}</span>
+        </div>
+      </div>
+      <div className="p stack" style={{ padding: '14px 18px', '--g': '12px' }}>
+        {k.summary && <div><div className="xs muted" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em' }}>AI summary</div><div style={{ fontSize: 15 }}>{k.summary}</div></div>}
+        <dl className="kv">
+          {k.service && <div><dt>Problem category</dt><dd>{k.service}</dd></div>}
+          {k.location?.address && <div><dt>Location shared</dt><dd style={{ fontWeight: 400 }}>{k.location.address}{k.location.source ? <span className="xs muted"> · {k.location.source.replace('_', ' ')}</span> : ''}</dd></div>}
+          {(k.answers || []).map((x, i) => <div key={i}><dt>{x.q}</dt><dd>{x.a}</dd></div>)}
+        </dl>
+        {c.whatsapp && (
+          <div>
+            <button className="btn btn-ghost btn-sm" onClick={() => setOpen(!open)}><Ic n="msg" c="s" /> {open ? 'Hide conversation' : 'Show full conversation'}</button>
+            {open && (
+              <div className="wa-msgs" style={{ maxHeight: 420, borderRadius: 12, marginTop: 10 }}>
+                {err && <div className="note bad xs">{err}</div>}
+                {!conv && !err && <span className="spin" />}
+                {conv?.history.map((h) => (
+                  <div key={h.id} className={cx('wa-b', h.direction === 'in' ? 'in' : 'out')} style={h.direction === 'in' ? { background: '#DCF7C5', alignSelf: 'flex-end' } : { background: '#fff', alignSelf: 'flex-start' }}>
+                    <div className="xs" style={{ opacity: 0.7, fontWeight: 700 }}>{h.direction === 'in' ? 'Customer' : h.sender === 'agent' ? h.agentName || 'Agent' : 'Saathi (AI)'}</div>
+                    <div style={{ whiteSpace: 'pre-wrap' }}>{convText(h.msg)}</div>
+                    <div className="xs" style={{ opacity: 0.6, textAlign: 'right' }}>{fTime(h.at)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+const convText = (m) => {
+  if (!m) return '';
+  if (m.type === 'location') return `📍 ${m.location?.address || `${m.location?.lat}, ${m.location?.lng}`}`;
+  if (m.type === 'reply') return `↩ ${m.text}`;
+  if (m.type === 'buttons') return `${m.text}\n[ ${m.buttons.map((b) => b.title).join(' | ')} ]`;
+  if (m.type === 'list') return `${m.text}\n[ ${m.rows.map((r) => r.title).join(' | ')} ]`;
+  if (m.type === 'location_request') return `${m.text}\n[ 📍 Send location ]`;
+  return String(m.text || '').replace(/\*([^*\n]+)\*/g, '$1');
+};
 
 export function CaseDetail() {
   const { id } = useParams();
@@ -123,7 +192,7 @@ export function CaseDetail() {
         <div className="row between wrap" style={{ '--g': '14px' }}>
           <div className="row" style={{ '--g': '14px' }}>
             <button className="btn btn-ghost btn-sm" onClick={() => nav(-1)}><Ic n="left" c="s" /></button>
-            <div><div className="row"><b className="mono" style={{ fontSize: 18 }}>{c.id}</b><StatusBadge c={c} />{c.paid && <span className="badge b-warn nodot">Paid {inr(c.amount)}</span>}<span className="badge b-grey nodot">via {c.source}</span></div>
+            <div><div className="row"><b className="mono" style={{ fontSize: 18 }}>{c.id}</b><StatusBadge c={c} />{c.paid && <span className="badge b-warn nodot">Paid {inr(c.amount)}</span>}<SourceBadge s={c.source} via />{c.whatsapp && <Link className="badge b-ok nodot" to={`/whatsapp/${c.whatsapp}`} title={c.waStatus ? `Last chat update: ${c.waStatus}` : 'Status updates go to the customer’s chat'}><Ic n="msg" c="xs" /> Live chat</Link>}</div>
               <div className="xs muted">Created {fDT(c.createdAt)} · {ISSUES[c.issue]?.t} → {SERVICES[c.service]?.t}{c.reassigned ? ' · reassigned' : ''}{c.delayed ? ' · delayed' : ''}</div></div>
           </div>
           <div className="row wrap">
@@ -144,6 +213,7 @@ export function CaseDetail() {
       </div>
       <div className="cd">
         <div className="stack" style={{ '--g': '16px' }}>
+          {c.intake && <Intimation c={c} />}
           <div className="card mapcard" style={{ height: 420 }}>
             <OpsMap items={items} lines={lines} fitKey={`${c.status}:${!!pos?.ll}:${pos?.vid}`} fitPoints={[c.loc, c.tow ? c.drop : null, pos?.ll].filter(Boolean)} />
             {c.eta != null && active && c.partnerLoc && <div className="legend"><span>ETA {c.eta} min · {c.distanceKm} km {c.partnerRoute?.source === 'osrm' ? 'by road' : '(estimate)'} · last ping {ago(c.partnerLoc.at)}{c.partnerLoc.source === 'sim' ? ' (simulated)' : ''}</span></div>}
@@ -169,6 +239,7 @@ export function CaseDetail() {
           </div>
         </div>
         <div className="stack" style={{ '--g': '16px' }}>
+          <JourneyPanel c={c} onChange={load} />
           <div className="card p stack"><h2>Customer</h2><dl className="kv">
             <div><dt>Name</dt><dd>{c.customer?.name || '—'}</dd></div><div><dt>Mobile</dt><dd className="mono"><a href={`tel:+91${c.customer?.mobile}`}>{c.customer?.mobile}</a></dd></div>
             <div className="full"><dt>Incident</dt><dd>{c.loc?.line1}{c.loc?.line2 ? `, ${c.loc.line2}` : ''}{c.loc?.approx && <span className="badge b-warn nodot" style={{ marginLeft: 6 }}>approx.</span>}</dd></div>

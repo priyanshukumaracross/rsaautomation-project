@@ -1,0 +1,250 @@
+// Automation journey: ETA promise, breach → reassignment → escalation, safety, CSAT, context, tokens, events.
+// Runs on an in-memory database only (never Neon).
+process.env.DATABASE_URL = '';
+process.env.PGLITE_DIR = 'memory://';
+process.env.ROUTING = 'off';
+process.env.GEOCODER = 'off';
+process.env.BOT_URL = '';
+process.env.EVENT_WEBHOOK_URLS = '';
+process.env.AUTO_SEED = 'false';
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+
+let db, journey, cases, bus, config, voice;
+let customerId, vehicleId;
+
+before(async () => {
+  ({ config } = await import('../src/config.js'));
+  assert.equal(config.databaseUrl, '', 'refusing to run against a real database');
+  const dbm = await import('../src/db/index.js');
+  await dbm.getDb();
+  db = dbm.db;
+  await (await import('../src/db/migrate.js')).migrate();
+  await (await import('../src/db/seed.js')).seedIfEmpty();
+  journey = await import('../src/services/journeyService.js');
+  cases = await import('../src/services/caseService.js');
+  bus = await import('../src/services/eventBus.js');
+  voice = await import('../src/services/voiceService.js');
+  journey.wireJourney();
+  const cu = await db.one(`SELECT id FROM customers WHERE mobile = '9999999999'`);
+  customerId = cu.id;
+  const v = await db.one(`SELECT v.id FROM vehicles v JOIN plans p ON p.id = v.current_plan_id WHERE v.customer_id = $1 AND p.end_date > now() LIMIT 1`, [customerId]);
+  vehicleId = v.id;
+});
+
+after(async () => {
+  const { stopEngine } = await import('../src/services/dispatchEngine.js');
+  await stopEngine();
+});
+
+async function newCase(extra = {}) {
+  // Close any open case on the vehicle first (one open case per vehicle).
+  await db.query(`UPDATE cases SET status = 'cancelled' WHERE vehicle_id = $1 AND status NOT IN ('completed','cancelled')`, [vehicleId]);
+  const c = await cases.createCase(customerId, { vehicleId, issue: 'tyre', loc: { line1: 'Sohna Road, Gurugram', lat: 28.42, lng: 77.04 }, ...extra }, { source: 'voice', actor: 'test' });
+  return c.id;
+}
+
+test('case creation promises system ETA + buffer, once', async () => {
+  const id = await newCase();
+  const p = await journey.promiseEta(id);
+  assert.ok(p.promisedEtaMin >= p.baseEtaMin + config.journey.bufferOnSpotMin - 0);
+  assert.equal(p.promisedEtaMin, p.baseEtaMin + config.journey.bufferOnSpotMin);
+  const again = await journey.promiseEta(id);
+  assert.equal(again.promisedEtaMin, p.promisedEtaMin, 'idempotent');
+  const ev = await db.one(`SELECT count(*)::int AS n FROM case_events WHERE case_id = $1 AND type = 'eta.promised'`, [id]);
+  assert.equal(ev.n, 1);
+});
+
+test('breach #1 → reassignment + new promise; breach #2 → human with summary + task', async () => {
+  const id = await newCase();
+  await journey.promiseEta(id);
+  await db.query(`UPDATE cases SET promised_by = now() - interval '1 minute' WHERE id = $1`, [id]);
+  await journey.sweepJourney();
+  let c = await db.one('SELECT * FROM cases WHERE id = $1', [id]);
+  assert.equal(c.breach_count, 1);
+  assert.equal(c.owner, 'bot');
+  assert.ok(c.promised_by && new Date(c.promised_by) > new Date(), 'new promise set');
+  const types = (await db.many('SELECT type FROM case_events WHERE case_id = $1', [id])).map((r) => r.type);
+  assert.ok(types.includes('eta.breached') && types.includes('case.reassigned'));
+
+  await db.query(`UPDATE cases SET promised_by = now() - interval '1 minute' WHERE id = $1`, [id]);
+  await journey.sweepJourney();
+  c = await db.one('SELECT * FROM cases WHERE id = $1', [id]);
+  assert.equal(c.breach_count, 2);
+  assert.equal(c.owner, 'human');
+  assert.ok(c.escalated_at);
+  assert.equal(c.ai_summary?.trigger, 'eta_breach_2');
+  assert.match(c.ai_summary.text, /Escalated: Second ETA breach/);
+  const task = await db.one(`SELECT * FROM case_tasks WHERE case_id = $1 AND kind = 'escalation'`, [id]);
+  assert.equal(task.trigger, 'eta_breach_2');
+
+  // Human-owned cases are left alone by the breach rule.
+  await db.query(`UPDATE cases SET promised_by = now() - interval '1 minute' WHERE id = $1`, [id]);
+  await journey.sweepJourney();
+  assert.equal((await db.one('SELECT breach_count FROM cases WHERE id = $1', [id])).breach_count, 2);
+});
+
+test('second post-acceptance reassignment escalates', async () => {
+  const id = await newCase();
+  await journey.promiseEta(id);
+  await db.query(`UPDATE cases SET reassign_count = 2 WHERE id = $1`, [id]);
+  await journey.sweepJourney();
+  const c = await db.one('SELECT owner, escalation_reason FROM cases WHERE id = $1', [id]);
+  assert.equal(c.owner, 'human');
+  assert.match(c.escalation_reason, /reassigned 2 times/);
+});
+
+test('cases created before the journey are never touched', async () => {
+  const id = await newCase();
+  await journey.promiseEta(id); // let the case.created listener's promise land first
+  // no promise, old-style case with churn
+  await db.query(`UPDATE cases SET base_eta_min = NULL, promised_by = NULL, reassign_count = 3 WHERE id = $1`, [id]);
+  await journey.sweepJourney();
+  assert.equal((await db.one('SELECT owner FROM cases WHERE id = $1', [id])).owner, 'bot');
+});
+
+test('safety flag alerts a human in parallel; the bot keeps the case', async () => {
+  const id = await newCase();
+  await journey.flagSafety(id, { reason: 'Highway shoulder at night' });
+  const c = await db.one('SELECT owner, safety FROM cases WHERE id = $1', [id]);
+  assert.equal(c.safety, true);
+  assert.equal(c.owner, 'bot');
+  const t = await db.one(`SELECT priority, kind FROM case_tasks WHERE case_id = $1`, [id]);
+  assert.deepEqual(t, { priority: true, kind: 'safety' });
+});
+
+test('low CSAT opens a follow-up; good CSAT does not', async () => {
+  const id = await newCase();
+  await db.query(`UPDATE cases SET status = 'completed', completed_at = now() WHERE id = $1`, [id]);
+  assert.deepEqual(await journey.recordCsat(id, { rating: 5 }), { followUp: false });
+  assert.deepEqual(await journey.recordCsat(id, { rating: 2, comment: 'Partner was rude' }), { followUp: true });
+  const t = await db.one(`SELECT kind, reason FROM case_tasks WHERE case_id = $1 AND kind = 'low_csat'`, [id]);
+  assert.match(t.reason, /2★ — “Partner was rude”/);
+});
+
+test('repeat-caller context: open case state + opening line in both languages', async () => {
+  const id = await newCase();
+  await journey.promiseEta(id);
+  const ctx = await journey.contextForPhone('+91 99999 99999');
+  assert.equal(ctx.known, true);
+  assert.equal(ctx.openCases[0].caseId, id);
+  assert.match(ctx.opening.en, new RegExp(`Ankit, your request ${id} is active`));
+  assert.match(ctx.opening.hi, /Ankit जी/);
+  assert.ok(ctx.openCases[0].trackingUrl.includes('/t/'));
+});
+
+test('tracking tokens are tamper-proof', () => {
+  const tok = journey.trackToken('SRN091220260001');
+  assert.equal(journey.caseIdFromTrackToken(tok), 'SRN091220260001');
+  const forged = `${Buffer.from('SRN091220260002').toString('base64url')}.${tok.split('.')[1]}`;
+  assert.equal(journey.caseIdFromTrackToken(forged), null);
+  assert.equal(journey.caseIdFromTrackToken('garbage'), null);
+});
+
+test('audit rows map to the published journey events', () => {
+  const m = (type, detail = '') => bus.journeyNamesFor({ type, detail });
+  assert.deepEqual(m('case.offered'), ['vendor.offered']);
+  assert.deepEqual(m('assignment.expired'), ['vendor.declined']);
+  assert.deepEqual(m('status.updated', 'Reached incident location · customer app: “Reached your location”'), ['case.state_changed', 'vendor.arrived']);
+  assert.deepEqual(m('status.updated', 'Case completed · customer app: “Case completed”'), ['case.state_changed', 'case.closed']);
+  assert.deepEqual(m('eta.breached'), ['eta.breached']);
+  assert.deepEqual(m('crm.note'), []);
+});
+
+test('webhook signatures (ours and ElevenLabs-style) verify and reject tampering', () => {
+  const body = Buffer.from('{"type":"post_call_transcription"}');
+  const t = Math.floor(Date.now() / 1000);
+  const crypto = require_crypto();
+  const v0 = crypto.createHmac('sha256', 'sek').update(`${t}.${body}`).digest('hex');
+  assert.equal(voice.verifySignature(`t=${t},v0=${v0}`, body, 'sek'), true);
+  assert.equal(voice.verifySignature(`t=${t},v0=${v0}`, Buffer.from('{"x":1}'), 'sek'), false);
+  assert.equal(voice.verifySignature(`t=${t - 4000},v0=${v0}`, body, 'sek'), false, 'stale timestamp');
+  assert.match(bus.sign('{}', 'sek', t), new RegExp(`^t=${t},v1=[0-9a-f]{64}$`));
+});
+
+test('voice: verification fails twice → escalation task with the phone number', async () => {
+  const p = { caller_id: '9000000001', conversation_id: 'test-conv-verify' };
+  assert.equal((await voice.runTool('verify_policy', p)).escalate, undefined);
+  const r = await voice.runTool('verify_policy', p);
+  assert.equal(r.escalate, true);
+  const t = await db.one(`SELECT trigger, phone FROM case_tasks WHERE phone = '9000000001'`);
+  assert.deepEqual(t, { trigger: 'verification_failed', phone: '9000000001' });
+});
+
+test('voice: link location → read-back → case with promised ETA (idempotent per call)', async () => {
+  await db.query(`UPDATE cases SET status = 'cancelled' WHERE vehicle_id = $1 AND status NOT IN ('completed','cancelled')`, [vehicleId]);
+  const conv = 'test-conv-create';
+  assert.equal((await voice.runTool('verify_policy', { caller_id: '9999999999', conversation_id: conv })).match, true);
+  const lr = await voice.runTool('send_location_request', { caller_id: '9999999999', conversation_id: conv });
+  assert.ok(lr.token);
+  assert.equal((await voice.runTool('check_location', { conversation_id: conv })).status, 'sent');
+  await journey.receiveLocation(lr.token, { lat: 28.42, lng: 77.04 });
+  const chk = await voice.runTool('check_location', { conversation_id: conv });
+  assert.equal(chk.status, 'received');
+  assert.equal((await voice.runTool('confirm_location', { conversation_id: conv, correct: true })).ok, true);
+  const veh = await db.one('SELECT reg FROM vehicles WHERE id = $1', [vehicleId]);
+  const args = { caller_id: '9999999999', conversation_id: conv, vehicle_registration: veh.reg, service: 'BATTERY', summary: 'Car will not start', movable: 'no', safe: 'no', language: 'hi' };
+  const r = await voice.runTool('create_case', args);
+  assert.equal(r.created, true, JSON.stringify(r));
+  assert.ok(r.eta_minutes > 0);
+  const again = await voice.runTool('create_case', args);
+  assert.equal(again.case_id, r.case_id, 'same call → same case');
+  const c = await db.one('SELECT source, whatsapp, language, safety, intake FROM cases WHERE id = $1', [r.case_id]);
+  assert.equal(c.source, 'voice');
+  assert.equal(c.whatsapp, '9999999999');
+  assert.equal(c.language, 'hi');
+  assert.equal(c.safety, true, 'not safe → Priority: Safety');
+  assert.equal(c.intake.channel, 'voice');
+});
+
+test('voice: dropped call before case creation is flagged; goodbye is not', async () => {
+  const mk = (conv, lastUser, extra = {}) => ({
+    type: 'post_call_transcription',
+    data: {
+      conversation_id: conv,
+      transcript: [{ role: 'agent', message: 'Namaste' }, { role: 'user', message: lastUser }],
+      metadata: { call_duration_secs: 40, termination_reason: 'Client disconnected' },
+      conversation_initiation_client_data: { dynamic_variables: { system__caller_id: '+919811100001', call_purpose: 'inbound' } },
+      ...extra,
+    },
+  });
+  assert.equal((await voice.onPostCall(mk('drop-1', 'meri gaadi'))).dropped, true);
+  assert.equal((await voice.onPostCall(mk('drop-2', 'theek hai, thank you'))).dropped, false);
+  const row = await db.one(`SELECT drop_flag, channel FROM interactions WHERE ext_id = 'el:drop-1'`);
+  assert.deepEqual(row, { drop_flag: true, channel: 'voice' });
+});
+
+test('KPIs compute on an in-memory dataset', async () => {
+  const k = await journey.kpis({ days: 7 });
+  assert.ok(k.calls >= 2);
+  assert.ok(k.callDropRate > 0);
+  assert.ok(Array.isArray(k.escalationsByTrigger));
+});
+
+import { createRequire } from 'node:module';
+function require_crypto() {
+  return createRequire(import.meta.url)('node:crypto');
+}
+
+test('web voice calls: signed session key binds tools to the logged-in customer', async () => {
+  const key = voice.signSession({ k: 'c', phone: '9999999999', cid: Number(customerId) });
+  assert.deepEqual({ ...voice.readSession(key), exp: 0 }, { k: 'c', phone: '9999999999', cid: Number(customerId), exp: 0 });
+  // Tampering with the payload (another customer's number) breaks the signature.
+  const [body, sig] = key.split('.');
+  const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, 'base64url')), phone: '8888888888' })).toString('base64url');
+  assert.equal(voice.readSession(`${forged}.${sig}`), null);
+  assert.equal(voice.readSession('garbage'), null);
+
+  // The browser can't pick the caller: registered_mobile is ignored for a web customer session.
+  const ok = await voice.runTool('verify_policy', { session_key: key, conversation_id: 'conv_web_1', registered_mobile: '8888888888' });
+  assert.equal(ok.match, true);
+  assert.equal(ok.last4, '9999');
+  const bad = await voice.runTool('get_context', { session_key: `${forged}.${sig}`, conversation_id: 'conv_web_2' });
+  assert.equal(bad.error, 'session');
+
+  // Vendor decisions need a vendor session (no telephony configured).
+  const noSess = await voice.runTool('vendor_decision', { assignment_id: '1', accept: true, conversation_id: 'conv_web_3' });
+  assert.equal(noSess.error, 'session');
+  assert.equal(voice.webCallsReady('customer'), false); // no ElevenLabs key in tests
+});

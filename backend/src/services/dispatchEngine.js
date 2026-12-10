@@ -289,6 +289,10 @@ export async function sweep() {
     for (const { id } of waiting) await tryAssign(id);
 
     await flagDelays();
+
+    // Automation journey: promised-ETA breaches → reassignment → escalation (lazy import: module cycle).
+    const { sweepJourney } = await import('./journeyService.js');
+    await sweepJourney();
   } catch (e) {
     log.error('dispatch sweep failed', e);
   } finally {

@@ -10,6 +10,13 @@ import customerRoutes from './routes/customer.js';
 import vendorRoutes from './routes/vendor.js';
 import crmRoutes from './routes/crm.js';
 import sharedRoutes from './routes/shared.js';
+import botRoutes from './routes/bot.js';
+import crmWhatsappRoutes from './routes/crmWhatsapp.js';
+import chatRoutes from './routes/chat.js';
+import voiceRoutes from './routes/voice.js';
+import journeyCrmRoutes from './routes/crmJourney.js';
+import publicRoutes from './routes/public.js';
+import { wireJourney } from './services/journeyService.js';
 
 export const corsOptions = {
   origin(origin, cb) {
@@ -28,14 +35,23 @@ export function createApp() {
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors(corsOptions));
   app.use(compression());
-  app.use(express.json({ limit: '3mb' }));
+  // rawBody: needed to verify signed webhooks (ElevenLabs post-call).
+  app.use(express.json({ limit: '3mb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/voice/')) req.rawBody = buf; } }));
+  app.use(express.urlencoded({ extended: false, limit: '64kb' }));
+  wireJourney();
 
   app.get('/', (_req, res) => res.json({ name: 'RSA Claim Automation API', docs: '/api/health' }));
   app.use('/api', sharedRoutes);
   app.use('/api/auth', authRoutes);
   app.use('/api/customer', customerRoutes);
   app.use('/api/vendor', vendorRoutes);
+  app.use('/api/crm/whatsapp', crmWhatsappRoutes);
+  app.use('/api/crm/journey', journeyCrmRoutes); // human queue, AI summary, KPIs
   app.use('/api/crm', crmRoutes);
+  app.use('/api/chat', chatRoutes); // in-house AI chat app
+  app.use('/api/bot', botRoutes); // WhatsApp bot (server-to-server, BOT_API_KEY)
+  app.use('/api/voice', voiceRoutes); // voice bot: ElevenLabs initiation webhook, server tools, post-call webhook
+  app.use(publicRoutes); // /l/:token (share location), /t/:token (live tracking) + their JSON
 
   app.use((_req, _res, next) => next(new HttpError(404, 'not_found', 'Route not found')));
   // eslint-disable-next-line no-unused-vars

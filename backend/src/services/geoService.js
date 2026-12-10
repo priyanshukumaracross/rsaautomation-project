@@ -56,19 +56,47 @@ export async function forwardGeocode(q) {
   return { ...fromAddress(hit.address, hit.display_name), lat: Number(hit.lat), lng: Number(hit.lon) };
 }
 
+/**
+ * Spoken / typed landmarks ("Subhash Chowk, Sohna Road, Gurugram") often fail as one query — Nominatim wants
+ * fewer parts. Tries the full text, then landmark + city, then the rest (max 3 lookups, ~1 s apart).
+ */
+export async function forwardGeocodeLoose(q) {
+  const parts = String(q || '').split(/[,;]+|\s+near\s+|\s+ke paas\s+/i).map((s) => s.trim()).filter(Boolean);
+  const tries = [parts.join(', ')];
+  if (parts.length >= 2) tries.push(`${parts[0]}, ${parts[parts.length - 1]}`);
+  if (parts.length >= 3) tries.push(parts.slice(1).join(', '));
+  for (const t of [...new Set(tries)].slice(0, 3)) {
+    const hit = await forwardGeocode(t);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 /** Ensures a location has coordinates; geocodes typed addresses, falls back to the default centre. */
+/** Text that could plausibly be an address ("sent", "ok", "here" are not — they geocode to random places). */
+export function looksLikeAddress(q) {
+  const t = String(q || '').trim();
+  if (t.length < 6 || !/\p{L}/u.test(t)) return false;
+  if (/^(sent|send|done|shared|ok|okay|yes|no|here|location|my location|current location|bhej diya|bhej di|de diya|sent it|already sent|location sent|i sent( it)?)[.!\s]*$/i.test(t)) return false;
+  return t.split(/[\s,]+/).filter(Boolean).length >= 2 || /\d/.test(t);
+}
+
 export async function ensureCoords(loc) {
   if (loc.lat != null && loc.lng != null) return { ...loc, approx: false };
-  const hit = await forwardGeocode([loc.line1, loc.line2].filter(Boolean).join(', '));
+  const q = [loc.line1, loc.line2].filter(Boolean).join(', ');
+  const hit = looksLikeAddress(q) ? await forwardGeocode(q) : null;
   if (hit) return { ...loc, lat: hit.lat, lng: hit.lng, city: loc.city || hit.city, state: loc.state || hit.state, approx: false };
   return { ...loc, lat: config.defaultCenter.lat, lng: config.defaultCenter.lng, approx: true };
 }
 
-/** Nearest workshop, preferring an authorised one for the make within 25 km. */
+const WORKSHOP_MAX_KM = 60; // beyond this the "nearest" known workshop is in another city — let the partner choose
+
+/** Nearest workshop, preferring an authorised one for the make within 25 km. null if none is within reach. */
 export async function nearestWorkshop({ lat, lng }, make, exec = db) {
   const all = await exec.many('SELECT * FROM workshops');
   if (!all.length) return null;
   const scored = all.map((w) => ({ w, d: haversineKm({ lat, lng }, w) })).sort((a, b) => a.d - b.d);
+  if (scored[0].d > WORKSHOP_MAX_KM) return null;
   const branded = scored.find((s) => s.d <= 25 && (s.w.brands || []).some((b) => b.toLowerCase() === String(make || '').toLowerCase()));
   const pick = branded || scored[0];
   return { ...pick.w, distanceKm: +(pick.d * 1.3).toFixed(1), authorised: !!branded };

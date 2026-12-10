@@ -54,7 +54,7 @@ export async function createCase(customerId, input, ctx = { source: 'app' }) {
       const w = await nearestWorkshop(incident, vehicle.make);
       drop = w
         ? { kind, line1: w.name, line2: w.line2, lat: w.lat, lng: w.lng, city: w.city, state: w.state }
-        : { kind, line1: 'Nearest authorised workshop', line2: '', lat: incident.lat, lng: incident.lng };
+        : { kind, line1: 'Nearest authorised workshop', line2: 'To be confirmed by the service partner', lat: incident.lat, lng: incident.lng, tbd: true };
     } else if (kind === 'home') {
       drop = await ensureCoords({ kind, line1: customer.address || 'Home', line2: [customer.city, customer.state].filter(Boolean).join(', '), lat: customer.home_lat ?? undefined, lng: customer.home_lng ?? undefined });
     } else {
@@ -63,7 +63,8 @@ export async function createCase(customerId, input, ctx = { source: 'app' }) {
     }
   }
 
-  const dropRoute = drop ? await route(incident, drop) : null;
+  // No route to draw when the drop is still to be decided (it sits on the incident point).
+  const dropRoute = drop && !drop.tbd ? await route(incident, drop) : null;
 
   const result = await withOutbox(async (tx, ob) => {
     await tx.query('SELECT id FROM vehicles WHERE id = $1 FOR UPDATE', [vehicle.id]);
@@ -91,10 +92,11 @@ export async function createCase(customerId, input, ctx = { source: 'app' }) {
 
     await tx.query(
       `INSERT INTO cases (id, customer_id, vehicle_id, plan_id, issue, service, tow, source, paid, amount, txn, pay_method,
-                          incident, drop_loc, description, remarks, times, vcrf, drop_route)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16, jsonb_build_object('created', now()), '{}'::jsonb, $17::jsonb)`,
+                          incident, drop_loc, description, remarks, times, vcrf, drop_route, ext_ref, whatsapp, intake)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16, jsonb_build_object('created', now()), '{}'::jsonb, $17::jsonb, $18, $19, $20::jsonb)`,
       [id, customerId, vehicle.id, cov.covered ? cov.plan.id : null, input.issue, issue.svc, issue.tow, ctx.source || 'app',
-        paid, amount, txn, method, json(incident), json(drop), input.description || issue.sub, input.remarks || '', json(dropRoute)],
+        paid, amount, txn, method, json(incident), json(drop), input.description || issue.sub, input.remarks || '', json(dropRoute),
+        input.extRef || null, input.whatsapp || null, json(input.intake || null)],
     );
     await ob.event(tx, {
       caseId: id, type: 'case.created', actor: ctx.actor || ACTOR.customer(customerId),

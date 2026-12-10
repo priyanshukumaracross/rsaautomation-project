@@ -99,12 +99,95 @@ backend/src
   realtime/       Socket.IO auth + rooms
 apps/customer     Customer PWA (React + Vite + vite-plugin-pwa)
 apps/vendor       Vendor PWA (+ Hindi translation engine from the prototype)
-apps/crm          CRM (React + react-router)
+apps/crm          CRM (React + react-router) — incl. the live-chat inbox
+apps/chat         In-house AI chat app (WhatsApp-style PWA) — claim intimation with the AI assistant
+whatsapp-bot/     WhatsApp bot (Express + Claude): Tata Omni webhook → conversation → cases in the API
 design/           the original prototypes (reference)
 scripts/          smoke test, LAN URLs, tunnel
 ```
 
 ---
+
+## AI chat app (claim intimation)
+
+`apps/chat` is our own WhatsApp-style messenger. It runs the same AI assistant engine as `whatsapp-bot/`, over a `web` channel, with no WhatsApp involved.
+
+1. **Customer.** The customer logs in with mobile + OTP and chats with "Saathi · AI" (quick replies, lists, location sharing). The assistant asks the mandatory questions and creates the case (`source = chat`). A live **journey banner** at the top of the chat shows stage, timeline, partner and a call button, and updates in real time.
+2. **CRM.** The case shows a **Claim intimation** card: AI summary, category, shared location, Q&A, and the full conversation on demand.
+3. **Vendor.** Offers and the job screen show **Customer's report (AI assistant)**: emergency flag, summary and answers.
+
+Flow: chat app → `POST /api/chat/messages` → bot `/api/web/inbound`. The bot replies to `POST /api/bot/outbound`, and the API pushes them to the customer's socket (`chat:message`). Case status updates go back into the chat the same way.
+
+```bash
+npm run dev:bot     # bot (needs RSA_API_URL + BOT_API_KEY; ANTHROPIC_API_KEY for Claude, else keyword rules)
+npm run dev:chat    # chat app on :5176
+```
+
+---
+
+## WhatsApp bot
+
+`whatsapp-bot/` is the customer-facing WhatsApp assistant. It works with all three apps:
+
+| | What happens |
+|---|---|
+| **Customer** | Writes on WhatsApp (English / Hindi / Hinglish). The bot identifies them by number (or by registered number + OTP sent with the WhatsApp OTP template), checks the plan, asks the mandatory questions, takes the live location, and creates the case through `POST /api/bot/cases`. The case also appears in the customer app. The customer app's "Talk to Across Assist" sheet has a **Chat on WhatsApp** option (`VITE_WHATSAPP_NUMBER`). |
+| **Vendor** | Offers show "Booked on WhatsApp". Every vendor-app step (accept, en route, reached, completed) and every reassignment is pushed to the customer on WhatsApp automatically. The push runs from the case broadcast and is deduplicated in `cases.wa_status`. Completion sends a rating list, and the rating is saved on the case. |
+| **CRM** | Cases show "via WhatsApp" and link to the chat. **WhatsApp** in the sidebar is a live inbox: hand-offs from the bot (customer asks for an agent, expired plan, failed OTP…) arrive in real time with an AI summary and suggested reply. Agents join, reply, and hand the chat back to the bot or close it. |
+
+Run it locally:
+```bash
+# backend/.env:       BOT_URL=http://localhost:4100   BOT_API_KEY=<secret>
+# whatsapp-bot/.env:  RSA_API_URL=http://localhost:4000   BOT_API_KEY=<same secret>   (see whatsapp-bot/.env.example)
+npm run dev:bot           # bot on :4100 (dry run unless TATA_WA_URL is set)
+npm run test:bot          # bot conversation tests (stand-in CRM)
+npm run test:bot-e2e      # real API + real bot + vendor + CRM inbox, in-memory DB, nothing sent
+```
+Tata Omni inbound webhook: `https://<bot>/webhooks/tatatele?secret=<TATA_WEBHOOK_SECRET>`. The bot refuses unsigned webhooks in production, because it trusts the sender's number.
+
+Free-text WhatsApp messages only reach customers who wrote to the bot in the last 24 h. Status updates therefore go only to WhatsApp-booked cases by default (`BOT_NOTIFY_ALL_CASES=true` widens that; use approved templates for reliability).
+
+---
+
+## Automation journey (voice + chat bots, CRM as the brain)
+
+Built from *RSA Assistance Automation Journey — Detailed Build Summary* and its flowchart. Every bot is stateless:
+it reads the case from the CRM and writes every answer, location, transcript and event back.
+
+| Stage | Where it lives |
+|---|---|
+| 1 · Caller identified, repeat caller re-entry | `POST /api/voice/elevenlabs/init` (first message already states the open case) · `GET /api/bot/context` · chat greeting |
+| 2 · Policy verification (2 failures → human) | voice tool `verify_policy` · chat OTP flow |
+| 3 · WhatsApp location link + read-back, landmark fallback | `/l/:token` page · tools `send_location_request` / `check_location` / `confirm_location` / `locate_landmark` · a WhatsApp pin answers the link too |
+| 4 · Safety + questionnaire | `flag_safety` (Priority: Safety, human alerted **in parallel**) · catalogue questions |
+| 5 · Case + promised ETA | `promiseEta`: system ETA + 10 min (on-spot) / 15 min (towing) buffer, said on the call / chat |
+| 6 · Vendor offer (app push + optional voice call) | dispatch engine · `vendor_decision` tool (`ELEVENLABS_VENDOR_AGENT_ID`) |
+| 7 · Proactive update | WhatsApp: partner, vehicle no., one ETA, live tracking link `/t/:token` |
+| 8 · ETA monitoring | breach #1 → reassignment + apology + new ETA (a partner driving ≤10 min away is kept); breach #2 or 2nd reassignment → human |
+| 9 · Arrival confirmed with the customer | WhatsApp yes/no — "no" pings the partner and escalates |
+| 10 · Closure confirmed | WhatsApp yes/no before the rating — "no" escalates |
+| 11 · CSAT 1–5 + one open question | rating ≤ `CSAT_FOLLOWUP_MAX` opens a follow-up task |
+
+**Human takeover.** `escalate()` sets owner = human, opens a task in the CRM **Human queue** (SLA timer), and writes the
+AI summary card (customer, incident, timeline, mood trend, why escalated, next action — Claude via the bot when
+`ANTHROPIC_API_KEY` is set, rules otherwise). The bot stops outbound actions on that case but keeps logging; resolving a
+task with "hand back to the bot" (or releasing the live chat to the bot) re-arms the ETA rule.
+
+**Events** (`EVENT_WEBHOOK_URLS`, HMAC `x-rsa-signature`): `case.created`, `case.state_changed`, `location.received`,
+`location.confirmed`, `vendor.offered/accepted/declined/arrived`, `eta.breached`, `case.reassigned`, `case.escalated`,
+`case.closed`, `interaction.started/ended`, `call.dropped`.
+
+**Voice (ElevenLabs), online only.** Customers tap 📞 in the chat app (`POST /api/chat/voice-call`, with the
+phone's GPS so the agent only reads the address back); partners tap **Answer by voice** on an offer in the Vendor
+App (`POST /api/vendor/cases/:id/voice-call`). The API returns a short-lived WebRTC token for the private agent plus
+the call's dynamic variables, including a signed `session_key` that every server tool is bound to — the browser
+can't pose as another customer. Escalation hands the customer to a person in the same chat; a dropped call gets a
+"tap 📞 to talk again" message there. Persona prompt and vendor prompt in `backend/voice/`;
+`node backend/scripts/elevenlabs-setup.mjs` prints (or with `--apply` creates) the tools and both agents
+(`VOICE_MODE=phone` for telephony later). Post-call webhook → transcript on the case timeline, drop detection. KPIs (call drop, containment, on-time vs promise,
+verification / location times, CSAT, "bot detected") are on the Human queue page.
+
+Tests: `npm test` (backend, incl. `test/journey.test.js`), `npm run test:bot`, `DATABASE_URL= PGLITE_DIR=memory:// npm run test:bot-e2e`.
 
 ## Deploy
 
@@ -114,13 +197,19 @@ Create a project and copy the **pooled** connection string. The API migrates on 
 ### 2 · API — Render
 *New → Blueprint* → select this repo (`render.yaml`). Set:
 - `DATABASE_URL`: Neon pooled URL
-- `CORS_ORIGINS`: the three Vercel URLs, comma-separated
+- `CORS_ORIGINS`: the four Vercel URLs (customer, vendor, CRM, chat), comma-separated
 - `JWT_SECRET`: generated automatically
 
 Use a paid instance. Free instances sleep, which pauses SLA timers and live tracking.
 
-### 3 · Frontends — Vercel (three projects, same repo)
-For each of `apps/customer`, `apps/vendor` and `apps/crm`: *Add New → Project*, set **Root Directory** to the app folder, and keep "Include files outside the root directory" on (the default). Add the env var `VITE_API_URL=https://<your-render-service>.onrender.com`. Each `vercel.json` already contains the monorepo install/build commands and the SPA rewrites.
+The blueprint also creates **rsa-whatsapp-bot** (with a 1 GB disk for conversation state). Set:
+- on the bot: `RSA_API_URL` (the API URL), `BOT_API_KEY`, `TATA_WA_API_KEY`, `TATA_WEBHOOK_SECRET`, and optionally `ANTHROPIC_API_KEY`
+- on the API: `BOT_URL` (the bot URL) and the same `BOT_API_KEY`
+
+Then register `https://<bot>/webhooks/tatatele?secret=<TATA_WEBHOOK_SECRET>` as the inbound webhook in Tata Omni.
+
+### 3 · Frontends — Vercel (four projects, same repo)
+For each of `apps/customer`, `apps/vendor`, `apps/crm` and `apps/chat`: *Add New → Project*, set **Root Directory** to the app folder, and keep "Include files outside the root directory" on (the default). Add the env var `VITE_API_URL=https://<your-render-service>.onrender.com`. Each `vercel.json` already contains the monorepo install/build commands and the SPA rewrites. The chat app also takes `VITE_CUSTOMER_APP_URL`, which powers the "track" link in the journey banner.
 
 ---
 

@@ -3,7 +3,8 @@
  *   node scripts/smoke.mjs [http://localhost:4000]
  * Customer requests help → engine offers nearest online partner → accept → dispatch → GPS → each status → VCRF → completed.
  */
-const API = process.argv[2] || 'http://localhost:4000';
+const API = process.argv.slice(2).find((a) => !a.startsWith('--')) || 'http://localhost:4000';
+const ALLOW_REAL_DB = process.argv.includes('--allow-real-db');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let step = 0;
 const ok = (m) => console.log(`  ✓ ${String(++step).padStart(2, '0')} ${m}`);
@@ -27,8 +28,13 @@ const sig = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
 
 async function main() {
   console.log(`Smoke test against ${API}`);
-  await call('GET', '/api/health');
-  ok('API healthy');
+  const health = await call('GET', '/api/health');
+  // The smoke test creates and drives a real case and toggles partners: never against a real database by accident.
+  if (health.driver === 'pg' && !ALLOW_REAL_DB) {
+    console.error(`✗ ${API} is connected to a real Postgres database. Run the smoke test against an in-memory API\n  (cd backend && DATABASE_URL= PGLITE_DIR=memory:// PORT=4600 node src/server.js) and pass its URL,\n  or add --allow-real-db if you really mean it.`);
+    process.exit(2);
+  }
+  ok(`API healthy (${health.driver})`);
 
   // Partner online (Shree Balaji, Gurugram) — and keep other Gurugram partners offline so the offer is deterministic.
   const v = await call('POST', '/api/auth/vendor/login', { id: 'VND-1042', password: 'Balaji@123' });

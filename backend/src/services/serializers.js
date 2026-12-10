@@ -78,6 +78,7 @@ export function toCustomerCase(c) {
     issue: c.issue,
     service: c.service,
     tow: c.tow,
+    channel: c.source,
     paid: c.paid,
     amount: c.amount,
     method: c.pay_method,
@@ -145,6 +146,10 @@ export function toVendorCase(a, c) {
     tow: c.tow,
     status,
     cancel,
+    channel: c.source, // app | crm | whatsapp | chat
+    waUpdates: !!c.whatsapp, // customer gets status updates in their chat (AI assistant / WhatsApp)
+    // What the customer told the AI assistant (no transcript, no contact details).
+    intake: c.intake ? { channel: c.intake.channel, summary: c.intake.summary, emergency: !!c.intake.emergency, answers: c.intake.answers || [] } : null,
     rejectReason: a.status === 'rejected' ? a.reason : undefined,
     releaseReason: a.status === 'released' ? a.reason : undefined,
     customer: {
@@ -195,6 +200,9 @@ export function toCrmCase(c) {
     ...toCustomerCase(c),
     status: c.status,
     source: c.source,
+    whatsapp: c.whatsapp || null,
+    waStatus: c.wa_status || null,
+    intake: c.intake || null,
     needsAttention: c.needs_attention,
     customer: { id: cu.id, name: `${cu.first_name || ''} ${cu.last_name || ''}`.trim(), mobile: cu.mobile, email: cu.email, city: cu.city },
     vehicle: vehicleView(c.vehicle_row),
@@ -218,5 +226,23 @@ export function toCrmCase(c) {
     rawTimes: c.times,
     vcrfStatus: c.vcrf_status,
     vcrfDone: vcrfDone(c.vcrf, c.tow),
+    // Automation journey
+    journey: {
+      owner: c.owner || 'bot',
+      safety: !!c.safety,
+      baseEtaMin: c.base_eta_min ?? null,
+      promisedEtaMin: c.promised_eta_min ?? null,
+      promisedBy: c.promised_by ?? null,
+      breachCount: c.breach_count ?? 0,
+      reassignCount: c.reassign_count ?? 0,
+      escalatedAt: c.escalated_at ?? null,
+      escalationReason: c.escalation_reason ?? null,
+      summary: c.ai_summary ?? null,
+      language: c.language ?? null,
+      onsiteContact: c.onsite_contact ?? null,
+      arrivalConfirmed: c.arrival_confirmed ?? null,
+      closureConfirmed: c.closure_confirmed ?? null,
+      csatComment: c.csat_comment ?? null,
+    },
   };
 }

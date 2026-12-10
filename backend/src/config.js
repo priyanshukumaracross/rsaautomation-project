@@ -36,6 +36,55 @@ export const config = Object.freeze({
     searchRetryMs: int(process.env.SEARCH_RETRY_SEC, 30) * 1000,
     delayNoticeMs: int(process.env.DELAY_NOTICE_SEC, 300) * 1000,
   },
+  // WhatsApp bot (whatsapp-bot/). BOT_API_KEY is the shared secret in BOTH directions:
+  //   bot → API: Authorization: Bearer <key> or x-api-key: <key>   (/api/bot/*)
+  //   API → bot: x-api-key: <key>                                  (BOT_URL/api/*)
+  bot: {
+    url: (process.env.BOT_URL || '').trim().replace(/\/+$/, '').replace(/^(?!https?:\/\/)(.+)$/, 'https://$1'),
+    apiKey: (process.env.BOT_API_KEY || '').trim(),
+    // Free-text WhatsApp messages only reach people who wrote to the bot in the last 24 h, so by default only
+    // cases booked on WhatsApp get status updates there. true = also app / call-centre cases (needs templates for reliability).
+    notifyAllCases: process.env.BOT_NOTIFY_ALL_CASES === 'true',
+  },
+  // Automation journey (Build Summary): promised ETA, breach → reassignment → escalation, human queue.
+  journey: {
+    enabled: process.env.JOURNEY !== 'off',
+    // Customer-facing ETA = system ETA + buffer (internal only; the customer hears one ETA).
+    bufferOnSpotMin: int(process.env.ETA_BUFFER_ONSPOT_MIN, 10),
+    bufferTowMin: int(process.env.ETA_BUFFER_TOW_MIN, 15),
+    // Time to get a partner to accept and set off, added to the drive time when no partner is assigned yet.
+    assignAllowanceMin: int(process.env.ETA_ASSIGN_ALLOWANCE_MIN, 5),
+    // Used when no partner is in range to estimate from.
+    defaultBaseEtaMin: int(process.env.ETA_DEFAULT_BASE_MIN, 40),
+    // At breach #1, a partner who is driving and this close is kept (new ETA) instead of being replaced.
+    keepIfEtaWithinMin: int(process.env.BREACH_KEEP_IF_ETA_MIN, 10),
+    // Escalate to a human at this many breaches / post-acceptance reassignments.
+    escalateAtBreach: int(process.env.ESCALATE_AT_BREACH, 2),
+    escalateAtReassign: int(process.env.ESCALATE_AT_REASSIGN, 2),
+    // Human queue SLA (minutes) for normal and priority tasks.
+    taskSlaMin: int(process.env.TASK_SLA_MIN, 15),
+    prioritySlaMin: int(process.env.PRIORITY_TASK_SLA_MIN, 5),
+    csatFollowUpMax: int(process.env.CSAT_FOLLOWUP_MAX, 3), // rating ≤ this opens a follow-up task
+    // Outbound event webhooks (case.created, eta.breached, case.escalated…), signed with EVENT_WEBHOOK_SECRET.
+    webhookUrls: (process.env.EVENT_WEBHOOK_URLS || '').split(',').map((s) => s.trim()).filter(Boolean),
+    webhookSecret: (process.env.EVENT_WEBHOOK_SECRET || '').trim(),
+    // Public pages served by this API (location share link, live tracking link).
+    publicUrl: (process.env.PUBLIC_API_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${int(process.env.PORT, 4000)}`).trim().replace(/\/+$/, ''),
+    locationLinkTtlMin: int(process.env.LOCATION_LINK_TTL_MIN, 60),
+  },
+  // Voice bot (ElevenLabs Agents + telephony). Everything here is optional until the voice pilot.
+  voice: {
+    toolSecret: (process.env.VOICE_TOOL_SECRET || '').trim(), // header x-voice-secret on tools + initiation webhook
+    webhookSecret: (process.env.ELEVENLABS_WEBHOOK_SECRET || '').trim(), // post-call webhook HMAC
+    apiKey: (process.env.ELEVENLABS_API_KEY || '').trim(),
+    apiBase: (process.env.ELEVENLABS_API_BASE || 'https://api.elevenlabs.io').replace(/\/+$/, ''),
+    agentId: (process.env.ELEVENLABS_AGENT_ID || '').trim(),
+    phoneNumberId: (process.env.ELEVENLABS_PHONE_NUMBER_ID || '').trim(),
+    telephony: process.env.ELEVENLABS_TELEPHONY === 'sip' ? 'sip' : 'twilio',
+    vendorAgentId: (process.env.ELEVENLABS_VENDOR_AGENT_ID || '').trim(), // vendor acceptance calls (off when empty)
+    callbackDelaySec: int(process.env.DROP_CALLBACK_DELAY_SEC, 45),
+    personaName: process.env.VOICE_PERSONA_NAME || 'Neha',
+  },
   defaultCenter: { lat: num(process.env.DEFAULT_LAT, 28.4595), lng: num(process.env.DEFAULT_LNG, 77.0266) },
   geocoder: process.env.GEOCODER || 'nominatim',
   routing: {

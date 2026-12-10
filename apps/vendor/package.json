@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@elevenlabs/client": "^1.40.1",
     "@rsa/shared": "*",
     "leaflet": "^1.9.4",
     "react": "^19.3.1",

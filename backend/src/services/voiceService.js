@@ -1,0 +1,577 @@
+/**
+ * Voice orchestration for the ElevenLabs agent (Build Summary → Phase 2). Holds no customer data of its own:
+ * every tool reads / writes the CRM case through caseService + journeyService.
+ *
+ *   initiation webhook  caller ID → dynamic variables + a first message that already knows the open case
+ *   server tools        verify policy, WhatsApp location link, read-back, create case, status, update, cancel,
+ *                       escalate, safety flag, vendor accept / decline (vendor acceptance calls)
+ *   post-call webhook   transcript → interactions; drop detection → WhatsApp within seconds + one callback
+ */
+import crypto from 'node:crypto';
+import { db } from '../db/index.js';
+import { config } from '../config.js';
+import { ISSUES, SERVICES, normalizeMobile, isIndianMobile, normPlate } from '@rsa/shared';
+import * as cases from './caseService.js';
+import * as journey from './journeyService.js';
+import { findCustomerByPhone, issueForService, callBot, botConfigured } from './botService.js';
+import { loadCase } from './broadcast.js';
+import { on } from './eventBus.js';
+import { log } from '../lib/logger.js';
+import { HttpError } from '../lib/errors.js';
+
+const V = () => config.voice;
+const mask = (m) => (m ? `${m.slice(0, 2)}XXXXXX${m.slice(-2)}` : '-');
+
+/* ------------------------------------------------------------------ *
+ * Per-call state (in memory; the durable copy is the interactions row meta)
+ * ------------------------------------------------------------------ */
+const calls = new Map(); // conversation_id → { phone, startedAt, verifyFails, verifiedAt, caseId, verifiedMobile }
+const CALL_TTL_MS = 2 * 3600_000;
+function callState(conversationId, init = {}) {
+  if (!conversationId) return { ...init };
+  let s = calls.get(conversationId);
+  if (!s) {
+    s = { startedAt: Date.now(), verifyFails: 0, ...init };
+    calls.set(conversationId, s);
+    if (calls.size > 5000) for (const [k, v] of calls) if (Date.now() - v.startedAt > CALL_TTL_MS) calls.delete(k);
+  }
+  return s;
+}
+const extId = (conversationId) => (conversationId ? `el:${conversationId}` : null);
+
+/* ------------------------------------------------------------------ *
+ * Web (in-browser) calls — the pilot runs "online only", no telephony.
+ * The browser starts the conversation with a short-lived ElevenLabs token we fetch server-side (the agent stays
+ * private) and passes dynamic variables. Those are client-supplied and NOT trusted: the only one the tools rely on
+ * is `session_key`, an HMAC-signed blob that binds the call to the logged-in customer / partner. It is stateless,
+ * so it survives an API restart mid-call.
+ * ------------------------------------------------------------------ */
+const SESSION_TTL_MS = 2 * 3600_000;
+const sessionSig = (body) => crypto.createHmac('sha256', `voice-session:${config.jwtSecret}`).update(body).digest('base64url').slice(0, 32);
+
+export function signSession(data) {
+  const body = Buffer.from(JSON.stringify({ ...data, exp: Date.now() + SESSION_TTL_MS })).toString('base64url');
+  return `${body}.${sessionSig(body)}`;
+}
+
+/** → { k: 'c'|'v', phone, cid?, vid?, aid?, lt? } or null (forged / expired / missing). */
+export function readSession(key) {
+  const [body, sig] = String(key || '').split('.');
+  if (!body || !sig) return null;
+  const want = sessionSig(body);
+  if (sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return null;
+  try {
+    const d = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    return d.exp > Date.now() ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+export const webCallsReady = (kind = 'customer') => !!(V().apiKey && (kind === 'vendor' ? V().vendorAgentId : V().agentId));
+
+/** ElevenLabs WebRTC conversation token for a private agent (the API key never reaches the browser). */
+async function conversationToken(agentId, participant) {
+  const u = new URL(`${V().apiBase}/v1/convai/conversation/token`);
+  u.searchParams.set('agent_id', agentId);
+  if (participant) u.searchParams.set('participant_name', participant);
+  const res = await fetch(u, { headers: { 'xi-api-key': V().apiKey }, signal: AbortSignal.timeout(10000) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.token) throw new HttpError(502, 'voice_unavailable', `Voice service error (${res.status}): ${data.detail?.message || data.detail || 'no token'}`);
+  return data.token;
+}
+
+/**
+ * Customer taps "Call" in the chat app. Optional browser GPS is captured up front as an already-received location
+ * request, so the agent only reads it back ("I can see you're near … — is that right?").
+ */
+export async function startCustomerWebCall(customerId, { lat, lng, accuracy } = {}) {
+  if (!webCallsReady('customer')) throw new HttpError(503, 'voice_not_configured', 'Voice calls are not set up yet.');
+  const cu = await db.one('SELECT id, mobile FROM customers WHERE id = $1', [Number(customerId)]);
+  if (!cu) throw new HttpError(404, 'not_found', 'Account not found.');
+  const phone = normalizeMobile(cu.mobile);
+  let lt = null;
+  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+    try {
+      const r = await journey.createLocationRequest({ phone, send: false });
+      await journey.receiveLocation(r.token, { lat, lng, accuracy: Number.isFinite(accuracy) ? accuracy : null });
+      lt = r.token;
+    } catch (e) {
+      log.warn(`[voice] web call location capture failed: ${e.message}`);
+    }
+  }
+  const init = await initiationFor(phone, { purpose: 'web' });
+  const vars = { ...init.dynamic_variables, first_message: init.conversation_config_override.agent.first_message, language: init.conversation_config_override.agent.language, channel: 'web' };
+  if (lt) {
+    const lr = await journey.getLocationRequest(lt);
+    vars.pending_location = `received: ${lr?.address || 'GPS shared from the app'} (token ${lt})`;
+  }
+  vars.session_key = signSession({ k: 'c', phone, cid: Number(cu.id), lt });
+  const token = await conversationToken(V().agentId, `customer-${cu.id}`);
+  log.info(`[voice] web call ${mask(phone)} · known=${vars.caller_known} · gps=${lt ? 'yes' : 'no'}`);
+  return { conversationToken: token, connectionType: 'webrtc', dynamicVariables: vars };
+}
+
+/** Partner taps "Answer by voice" on an open offer in the Vendor App. */
+export async function startVendorWebCall(vendorId, caseId) {
+  if (!webCallsReady('vendor')) throw new HttpError(503, 'voice_not_configured', 'Voice offers are not set up yet.');
+  const a = await db.one(
+    `SELECT a.id, a.distance_km, a.accept_deadline, vd.id AS vendor_id, vd.mobile, vd.org, c.issue, c.incident, v.make, v.model
+       FROM assignments a JOIN vendors vd ON vd.id = a.vendor_id JOIN cases c ON c.id = a.case_id JOIN vehicles v ON v.id = c.vehicle_id
+      WHERE a.case_id = $1 AND a.vendor_id = $2 AND a.status = 'offered' ORDER BY a.id DESC LIMIT 1`,
+    [caseId, Number(vendorId)],
+  );
+  if (!a) throw new HttpError(409, 'offer_closed', 'This offer is no longer open.');
+  const secs = Math.max(0, Math.round((new Date(a.accept_deadline).getTime() - Date.now()) / 1000));
+  const vars = {
+    call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
+    service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: a.incident?.line1 || '', distance_km: String(a.distance_km ?? ''),
+    accept_window_secs: String(secs), channel: 'web',
+    session_key: signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: Number(a.vendor_id), aid: Number(a.id) }),
+  };
+  const token = await conversationToken(V().vendorAgentId, `vendor-${a.vendor_id}`);
+  log.info(`[voice] vendor web call · case ${caseId} · assignment ${a.id}`);
+  return { conversationToken: token, connectionType: 'webrtc', dynamicVariables: vars };
+}
+
+/* ------------------------------------------------------------------ *
+ * Initiation webhook (dynamic variables + first message)
+ * ------------------------------------------------------------------ */
+/** Every custom dynamic variable the agent's prompt uses — ElevenLabs requires all of them on every call. */
+export const DYNAMIC_VARIABLES = [
+  'persona_name', 'greeting_en', 'greeting_hi', 'caller_known', 'customer_name', 'first_name', 'caller_last4',
+  'vehicles', 'open_cases', 'open_case_id', 'open_case_state', 'repeat_caller', 'recent_contacts', 'pending_location', 'call_purpose',
+  'first_message', 'language', 'channel', 'session_key',
+];
+
+function greetingIST() {
+  const h = Number(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', hour12: false })) % 24;
+  if (h < 12) return { en: 'Good morning', hi: 'सुप्रभात' };
+  if (h < 17) return { en: 'Good afternoon', hi: 'नमस्ते' };
+  return { en: 'Good evening', hi: 'नमस्ते' };
+}
+
+const vehLabel = (v) => `${v.makeModel}, number ending ${String(v.registration).replace(/\s/g, '').slice(-4)} (policy ${v.policy?.status || 'none'})`;
+
+/** Builds the initiation payload for a phone number (inbound, or our own callback / outbound call). */
+export async function initiationFor(phoneRaw, { purpose = 'inbound' } = {}) {
+  const phone = normalizeMobile(phoneRaw);
+  const g = greetingIST();
+  const persona = V().personaName;
+  const vars = Object.fromEntries(DYNAMIC_VARIABLES.map((k) => [k, '']));
+  Object.assign(vars, { persona_name: persona, greeting_en: g.en, greeting_hi: g.hi, caller_known: 'no', repeat_caller: 'no', call_purpose: purpose, caller_last4: phone.slice(-4) });
+  let lang = process.env.VOICE_DEFAULT_LANGUAGE === 'en' ? 'en' : 'hi';
+  let first = null;
+
+  if (isIndianMobile(phone)) {
+    const [cust, ctx] = await Promise.all([findCustomerByPhone(phone), journey.contextForPhone(phone).catch(() => null)]);
+    if (cust) {
+      Object.assign(vars, { caller_known: 'yes', customer_name: cust.name, first_name: cust.name.split(/\s+/)[0], vehicles: cust.vehicles.map(vehLabel).join('; ') });
+      const lastLang = (await db.one(`SELECT language FROM cases WHERE customer_id = $1 AND language IS NOT NULL ORDER BY created_at DESC LIMIT 1`, [Number(cust.id)]))?.language;
+      if (lastLang) lang = lastLang;
+    }
+    if (ctx) {
+      const open = ctx.openCases;
+      vars.open_cases = open.map((c) => `${c.caseId}: ${c.service} for ${c.vehicle.makeModel} ${c.vehicle.registration} — ${c.stateLabel.en}${c.partner ? `, partner ${c.partner.name}${c.partner.driver ? ` (driver ${c.partner.driver})` : ''}` : ''}${c.etaMinutes != null ? `, ETA ~${c.etaMinutes} min` : ''}${c.owner === 'human' ? ', handled by a senior colleague' : ''}`).join(' | ');
+      if (open.length === 1) Object.assign(vars, { open_case_id: open[0].caseId, open_case_state: open[0].state });
+      vars.repeat_caller = open.length || ctx.recentlyClosed.length ? 'yes' : 'no';
+      vars.recent_contacts = ctx.recentInteractions.map((i) => `${i.channel} ${new Date(i.at).toISOString().slice(11, 16)}Z${i.dropped ? ' (dropped)' : ''}${i.summary ? `: ${i.summary.slice(0, 120)}` : ''}`).join(' | ');
+      vars.pending_location = ctx.pendingLocation ? `${ctx.pendingLocation.status}${ctx.pendingLocation.address ? `: ${ctx.pendingLocation.address}` : ''}` : '';
+      if (ctx.opening) first = `${lang === 'hi' ? `${g.hi}, मैं ${persona}, Across Assist से।` : `${g.en}, this is ${persona} from Across Assist.`} ${ctx.opening[lang]}`;
+    }
+    if (!first && cust) {
+      const nm = vars.first_name;
+      if (cust.vehicles.length === 1) {
+        const v = cust.vehicles[0];
+        const last4 = String(v.registration).replace(/\s/g, '').slice(-4);
+        first = lang === 'hi'
+          ? `${g.hi} ${nm} जी, मैं ${persona}, Across Assist से। क्या आप अपनी ${v.makeModel}, नंबर ${last4}, के लिए कॉल कर रहे हैं?`
+          : `${g.en} ${nm}, this is ${persona} from Across Assist. Are you calling about your ${v.makeModel}, number ending ${last4}?`;
+      } else {
+        first = lang === 'hi' ? `${g.hi} ${nm} जी, मैं ${persona}, Across Assist से। बताइए, मैं आपकी क्या मदद कर सकती हूँ?` : `${g.en} ${nm}, this is ${persona} from Across Assist. How can I help you today?`;
+      }
+    }
+  }
+  if (purpose === 'drop_callback') {
+    first = lang === 'hi'
+      ? `${g.hi}${vars.first_name ? ` ${vars.first_name} जी` : ''}, मैं ${persona}, Across Assist से। लगता है कॉल कट गई थी — आपकी जानकारी मेरे पास है, हम वहीं से आगे बढ़ते हैं।`
+      : `${g.en}${vars.first_name ? ` ${vars.first_name}` : ''}, this is ${persona} from Across Assist. It looks like our call got cut — I have your details, so let's continue from where we were.`;
+  }
+  if (!first) first = lang === 'hi' ? `${g.hi}, मैं ${persona}, Across Assist रोडसाइड असिस्टेंस से। बताइए, मैं आपकी क्या मदद कर सकती हूँ?` : `${g.en}, this is ${persona} from Across Assist roadside assistance. How can I help you?`;
+  Object.assign(vars, { first_message: first, language: lang, channel: 'phone' });
+  return { type: 'conversation_initiation_client_data', dynamic_variables: vars, conversation_config_override: { agent: { first_message: first, language: lang } } };
+}
+
+export async function onInitiation(body) {
+  const phone = normalizeMobile(body?.caller_id);
+  const conv = body?.conversation_id || null;
+  callState(conv, { phone });
+  const out = await initiationFor(phone);
+  journey.logInteraction({ extId: extId(conv), phone, channel: 'voice', direction: 'in', meta: { conversationId: conv, callSid: body?.call_sid || null, known: out.dynamic_variables.caller_known === 'yes' } })
+    .catch((e) => log.warn('[voice] interaction start failed', e.message));
+  log.info(`[voice] inbound ${mask(phone)} · known=${out.dynamic_variables.caller_known} · repeat=${out.dynamic_variables.repeat_caller}`);
+  return out;
+}
+
+/* ------------------------------------------------------------------ *
+ * Server tools — every response carries `say_hint`, a short line the agent can adapt (never read verbatim).
+ * ------------------------------------------------------------------ */
+const SERVICE_CODES = ['BATTERY', 'FLAT_TYRE', 'BREAKDOWN', 'TOWING', 'ACCIDENT', 'FUEL', 'KEY_LOCKOUT', 'OTHER_MECHANICAL'];
+const phoneOf = (p) => (p?.session?.k === 'c' ? p.session.phone : normalizeMobile(p?.registered_mobile || p?.caller_id || ''));
+
+const TOOLS = {
+  async get_context(p) {
+    const phone = phoneOf(p);
+    if (!isIndianMobile(phone)) return { known: false, say_hint: 'Ask for the registered mobile number.' };
+    const ctx = await journey.contextForPhone(phone);
+    return {
+      known: ctx.known, name: ctx.customer?.name || null,
+      open_cases: ctx.openCases.map((c) => ({ case_id: c.caseId, state: c.stateLabel.en, service: c.service, vehicle: `${c.vehicle.makeModel} ${c.vehicle.registration}`, partner: c.partner?.name || null, driver: c.partner?.driver || null, eta_minutes: c.etaMinutes, owner: c.owner, breaches: c.breachCount })),
+      recently_closed: ctx.recentlyClosed.map((c) => ({ case_id: c.caseId, service: c.service, vehicle: c.vehicle.registration })),
+      multiple_open: ctx.multipleOpen, last_contacts: ctx.recentInteractions, opening: ctx.opening,
+    };
+  },
+
+  async verify_policy(p) {
+    const st = callState(p.conversation_id);
+    // Web calls: the customer logged in with an OTP, so their own number is already verified; another number is
+    // only accepted for a lookup if it is the one on the session (no reading out other people's policies).
+    const mobile = p.session?.k === 'c' ? p.session.phone : normalizeMobile(p.registered_mobile || p.caller_id);
+    const r = isIndianMobile(mobile) ? await findCustomerByPhone(mobile) : null;
+    if (!r) {
+      st.verifyFails = (st.verifyFails || 0) + 1;
+      if (st.verifyFails >= 2) {
+        await journey.escalate(null, { phone: p.caller_id, trigger: 'verification_failed', reason: `No policy found for ${mask(mobile)} after 2 tries` });
+        return { match: false, attempts: st.verifyFails, escalate: true, say_hint: 'Apologise politely, explain you will connect a senior colleague who can check this, then transfer.' };
+      }
+      return { match: false, attempts: st.verifyFails, last4: mobile.slice(-4), say_hint: 'Politely ask them to say or type (keypad) the mobile number registered with their policy.' };
+    }
+    st.verifiedMobile = mobile;
+    st.verifiedAt = Date.now();
+    journey.logInteraction({ extId: extId(p.conversation_id), phone: p.caller_id, channel: 'voice', meta: { verifySecs: Math.round((st.verifiedAt - st.startedAt) / 1000), verifiedMobileLast4: mobile.slice(-4) } }).catch(() => {});
+    const vehicles = r.vehicles.map((v) => ({ registration: v.registration, last4: String(v.registration).replace(/\s/g, '').slice(-4), make_model: v.makeModel, policy_status: v.policy?.status, valid_till: v.policy?.validTill, services_left: v.policy?.remaining ?? null }));
+    const active = vehicles.filter((v) => v.policy_status === 'active');
+    return {
+      match: true, name: r.name, last4: mobile.slice(-4), vehicles,
+      say_hint: !active.length ? 'Policy is not active (expired / exhausted): explain gently; help is still available as a paid service — offer to connect a colleague.'
+        : vehicles.length > 1 ? 'Confirm which vehicle by make and the last 4 digits.' : `Confirm softly: their ${vehicles[0].make_model}, number ending ${vehicles[0].last4}.`,
+    };
+  },
+
+  async send_location_request(p) {
+    const phone = normalizeMobile(p.whatsapp_number || callState(p.conversation_id).verifiedMobile || p.caller_id);
+    if (!isIndianMobile(phone)) return { sent: false, say_hint: 'Ask for a nearby landmark or area instead.' };
+    const r = await journey.createLocationRequest({ phone, conversationId: p.conversation_id || null, caseId: p.case_id || null, lang: p.language === 'en' ? 'en' : 'hi' });
+    callState(p.conversation_id).locationToken = r.token;
+    return { sent: r.sent, token: r.token, say_hint: r.sent ? 'Tell them you have sent a WhatsApp link; ask them to tap it and share location. Keep talking (ask the safety question) while waiting, then call check_location.' : 'WhatsApp could not be sent — ask for a nearby landmark, road or area.' };
+  },
+
+  async check_location(p) {
+    const token = p.token || callState(p.conversation_id).locationToken;
+    if (!token) return { status: 'none', say_hint: 'No link was sent yet.' };
+    const lr = await journey.getLocationRequest(token);
+    if (!lr) return { status: 'none' };
+    return { status: lr.status, token, address: lr.address, say_hint: lr.status === 'received' ? `Read it back naturally: "I can see you're at ${lr.address} — is that right?" Then call confirm_location.` : 'Not received yet — keep the conversation going and check again in a few seconds; after ~60 s offer to take a landmark instead.' };
+  },
+
+  async confirm_location(p) {
+    const token = p.token || callState(p.conversation_id).locationToken;
+    if (!token) return { ok: false, say_hint: 'Use locate_landmark instead.' };
+    const r = await journey.confirmLocation(token, { landmark: p.correct === false ? p.landmark || null : null });
+    return { ok: true, token, address: r.address, say_hint: p.correct === false ? `Read the corrected place back: ${r.address}.` : 'Location confirmed.' };
+  },
+
+  async locate_landmark(p) {
+    const phone = normalizeMobile(callState(p.conversation_id).verifiedMobile || p.caller_id);
+    const r = await journey.createLocationRequest({ phone, conversationId: p.conversation_id || null, send: false });
+    try {
+      const c = await journey.confirmLocation(r.token, { landmark: String(p.landmark || '') });
+      callState(p.conversation_id).locationToken = r.token;
+      return { found: true, token: r.token, address: c.address, say_hint: `Read back: "${c.address}" and ask if that's right. If not, ask for a better landmark and call again.` };
+    } catch {
+      return { found: false, say_hint: 'Could not find that place — ask for the road name, a big landmark, petrol pump or the nearest town.' };
+    }
+  },
+
+  async create_case(p) {
+    const st = callState(p.conversation_id);
+    const mobile = p.session?.k === 'c' ? p.session.phone : normalizeMobile(p.registered_mobile || st.verifiedMobile || p.caller_id);
+    const cust = isIndianMobile(mobile) ? await db.one('SELECT id FROM customers WHERE mobile = $1', [mobile]) : null;
+    if (!cust) return { created: false, error: 'not_verified', say_hint: 'Verify the policy first (verify_policy).' };
+    const reg = normPlate(p.vehicle_registration || '');
+    const vehicles = await db.many('SELECT id, reg FROM vehicles WHERE customer_id = $1 ORDER BY id', [cust.id]);
+    const vehicle = vehicles.find((v) => normPlate(v.reg) === reg || normPlate(v.reg).endsWith(reg)) || (vehicles.length === 1 ? vehicles[0] : null);
+    if (!vehicle) return { created: false, error: 'vehicle', say_hint: 'Ask which vehicle (make and last 4 digits).' };
+    const token = p.location_token || st.locationToken;
+    const lr = token ? await journey.getLocationRequest(token) : null;
+    if (!lr || lr.lat == null) return { created: false, error: 'location', say_hint: 'Location is not confirmed yet — get it via WhatsApp link or a landmark first.' };
+    const code = SERVICE_CODES.includes(String(p.service).toUpperCase()) ? String(p.service).toUpperCase() : 'OTHER_MECHANICAL';
+    const issue = p.movable === 'no' && code === 'BREAKDOWN' ? 'breakdown' : issueForService(code);
+    const qa = [
+      p.safe ? { q: 'Safe place?', a: p.safe } : null,
+      p.movable ? { q: 'Is the vehicle movable?', a: p.movable } : null,
+      ...Object.entries(p.answers || {}).map(([q, a]) => ({ q: String(q).slice(0, 200), a: String(a).slice(0, 300) })),
+    ].filter(Boolean);
+    const key = `voice:${p.conversation_id || crypto.randomUUID()}`;
+    const existing = (await db.one('SELECT id FROM cases WHERE ext_ref = $1', [key]))?.id;
+    let caseId = existing;
+    if (!caseId) {
+      try {
+        const created = await cases.createCase(cust.id, {
+          vehicleId: vehicle.id, issue, loc: { line1: lr.address || 'Location shared on the call', lat: lr.lat, lng: lr.lng },
+          drop: { kind: 'workshop' }, description: String(p.summary || '').slice(0, 500) || undefined,
+          remarks: ['Booked on the voice helpline (AI agent)', p.safe === 'no' ? 'NOT SAFE — priority' : null, ...qa.map((x) => `${x.q} ${x.a}`)].filter(Boolean).join(' · ').slice(0, 2000),
+          extRef: key, whatsapp: mobile,
+          intake: { channel: 'voice', summary: String(p.summary || '').slice(0, 500), service: SERVICES[ISSUES[issue]?.svc]?.short || code, language: p.language === 'en' ? 'en' : 'hi', emergency: p.safe === 'no', answers: qa, location: { address: lr.address, lat: lr.lat, lng: lr.lng, source: 'voice_link' }, at: new Date().toISOString() },
+        }, { source: 'voice', actor: 'bot:voice' });
+        caseId = created.id;
+      } catch (e) {
+        if (e.code === 'active_case') return { created: false, error: 'active_case', case_id: e.details?.caseId, say_hint: 'They already have an open request for this vehicle — give its status instead (get_case_status).' };
+        if (e.code === 'payment_required') return { created: false, error: 'payment_required', amount_rupees: e.details?.amount, say_hint: 'No plan services left: explain the one-time charge gently and offer to connect a colleague to complete payment.' };
+        throw e;
+      }
+    }
+    st.caseId = caseId;
+    await db.query('UPDATE cases SET language = $2 WHERE id = $1', [caseId, p.language === 'en' ? 'en' : 'hi']);
+    await db.query(`UPDATE location_requests SET case_id = $2 WHERE token = $1`, [token, caseId]);
+    const promise = await journey.promiseEta(caseId);
+    if (p.safe === 'no') await journey.flagSafety(caseId, { reason: 'Customer said they are not at a safe place (call)' });
+    journey.logInteraction({ extId: extId(p.conversation_id), caseId, phone: p.caller_id, channel: 'voice' }).catch(() => {});
+    return {
+      created: true, case_id: caseId, case_id_spoken: caseId.slice(-4).split('').join(' '), eta_minutes: promise?.promisedEtaMin ?? null,
+      say_hint: `Confirm: request registered, number ending ${caseId.slice(-4).split('').join(' ')}; help in about ${promise?.promisedEtaMin ?? 'a few'} minutes; updates and a tracking link on WhatsApp. Close warmly.`,
+    };
+  },
+
+  async get_case_status(p) {
+    let id = p.case_id;
+    if (!id) {
+      const ctx = await journey.contextForPhone(phoneOf(p));
+      if (ctx.openCases.length > 1) return { multiple: true, cases: ctx.openCases.map((c) => ({ case_id: c.caseId, vehicle: `${c.vehicle.makeModel} ${c.vehicle.registration}` })), say_hint: 'Ask which vehicle.' };
+      id = ctx.openCases[0]?.caseId || ctx.recentlyClosed[0]?.caseId;
+      if (!id) return { found: false, say_hint: 'No open request on this number.' };
+    }
+    const c = await loadCase(id);
+    if (!c) return { found: false };
+    const s = journey.caseState(c);
+    if (['enroute', 'dispatched', 'assigned'].includes(c.status)) journey.pushToCustomer(id, 'TRACKING_LINK', { trackingUrl: s.trackingUrl }, { evenIfHuman: true }).catch(() => {});
+    return { found: true, case_id: id, state: s.stateLabel.en, partner: s.partner, eta_minutes: s.etaMinutes, breaches: s.breachCount, owner: s.owner, say_hint: s.breachCount ? 'Apologise for the delay first (L-A-S-T), then the fact and the new ETA.' : 'Give the live status and ETA; mention you re-sent the tracking link on WhatsApp.' };
+  },
+
+  async update_case(p) {
+    if (!p.case_id) return { ok: false, say_hint: 'Which request? Call get_case_status first.' };
+    const token = p.location_token || callState(p.conversation_id).locationToken;
+    if (token) {
+      const lr = await journey.getLocationRequest(token);
+      if (lr?.lat != null) await cases.changeLocation(p.case_id, null, { line1: lr.address, lat: lr.lat, lng: lr.lng });
+    }
+    if (p.onsite_contact || p.language) {
+      await db.query('UPDATE cases SET onsite_contact = COALESCE($2, onsite_contact), language = COALESCE($3, language), updated_at = now() WHERE id = $1',
+        [p.case_id, p.onsite_contact ? normalizeMobile(p.onsite_contact) || String(p.onsite_contact).slice(0, 40) : null, ['en', 'hi'].includes(p.language) ? p.language : null]);
+    }
+    return { ok: true, say_hint: 'Confirm the change; the partner has been told instantly.' };
+  },
+
+  async cancel_case(p) {
+    if (!p.case_id) return { ok: false, say_hint: 'Which request? Call get_case_status first.' };
+    if (!p.confirmed) return { ok: false, say_hint: 'Confirm the reason and that they really want to cancel, then call again with confirmed=true.' };
+    try {
+      await cases.cancelCase(p.case_id, { by: 'customer', actorId: null, reason: String(p.reason || 'Cancelled on call').slice(0, 200) });
+    } catch (e) {
+      return { ok: false, error: e.code, say_hint: e.code === 'too_late' ? 'The partner has already reached them — offer to connect a colleague.' : e.message };
+    }
+    return { ok: true, say_hint: 'Confirm it is cancelled and the partner has been informed.' };
+  },
+
+  async escalate(p) {
+    const r = await journey.escalate(p.case_id || callState(p.conversation_id).caseId || null, {
+      phone: p.caller_id, trigger: String(p.trigger || 'customer_request'), reason: String(p.reason || '').slice(0, 300), priority: !!p.priority, actor: 'bot:voice', notifyCustomer: false,
+    });
+    if (p.session?.k === 'c') {
+      // Online-only: the colleague takes over in the chat app, with the call summary in front of them.
+      if (botConfigured()) await callBot('POST', '/api/notify', { phone: p.session.phone, kind: 'handoff', channel: 'web', reason: `Voice call: ${String(p.reason || p.trigger || 'customer asked for a person').slice(0, 200)}`, priority: !!p.priority }).catch((e) => log.warn(`[voice] chat hand-off failed: ${e.message}`));
+      return { ok: true, task_id: r.task?.id, say_hint: 'Say a senior colleague already has all the details and will continue with them right here in the chat (they will see a message in a moment). Then thank them and end the call.' };
+    }
+    return { ok: true, task_id: r.task?.id, say_hint: 'Say you are connecting a senior colleague who already has all the details, then use transfer_to_number. Stay on the line until they join.' };
+  },
+
+  async flag_safety(p) {
+    await journey.flagSafety(p.case_id || callState(p.conversation_id).caseId || null, { phone: p.caller_id, reason: String(p.reason || 'Not at a safe place').slice(0, 300) });
+    return { ok: true, say_hint: 'Give ONE short safety instruction (hazard lights, move behind the barrier, 112 if anyone is hurt) and continue — a colleague has been alerted in parallel.' };
+  },
+
+  /** Vendor acceptance call (vendor agent). */
+  async vendor_decision(p) {
+    const a = await db.one(`SELECT id, case_id, vendor_id, status FROM assignments WHERE id = $1`, [Number(p.session?.aid || p.assignment_id)]);
+    if (p.session && a && Number(a.vendor_id) !== Number(p.session.vid)) return { ok: false, say_hint: 'This offer is no longer open — thank them and end the call.' };
+    if (!a || a.status !== 'offered') return { ok: false, say_hint: 'This offer is no longer open — thank them and end the call.' };
+    if (p.accept) {
+      await cases.acceptCase(a.vendor_id, a.case_id);
+      if (Number.isFinite(Number(p.eta_minutes))) await db.query('UPDATE cases SET eta_min = COALESCE(eta_min, $2) WHERE id = $1', [a.case_id, Math.round(Number(p.eta_minutes))]);
+      return { ok: true, accepted: true, say_hint: 'Thank them; details are in the Vendor App — dispatch the vehicle there now.' };
+    }
+    await cases.rejectCase(a.vendor_id, a.case_id, String(p.reason || 'Declined on call').slice(0, 200));
+    return { ok: true, accepted: false, say_hint: 'Thank them and end the call.' };
+  },
+};
+
+export const TOOL_NAMES = Object.keys(TOOLS);
+
+export async function runTool(name, params) {
+  const fn = TOOLS[name];
+  if (!fn) return null;
+  const p = { ...params, caller_id: normalizeMobile(params?.caller_id || ''), conversation_id: params?.conversation_id || null };
+  // Web calls: the caller is whoever the signed session key says — never a number the browser made up.
+  const sess = params?.session_key ? readSession(params.session_key) : null;
+  if (params?.session_key && !sess) return { ok: false, error: 'session', say_hint: 'The session has expired. Apologise and ask them to start the call again from the app.' };
+  if (sess) {
+    p.caller_id = sess.phone;
+    p.session = sess;
+    const st = callState(p.conversation_id, { phone: sess.phone });
+    if (sess.k === 'c' && !st.verifiedMobile) Object.assign(st, { verifiedMobile: sess.phone, verifiedAt: Date.now(), web: true }); // logged in with OTP
+    if (sess.lt && !st.locationToken) st.locationToken = sess.lt;
+    if (sess.k === 'c' && p.conversation_id && !st.logged) {
+      st.logged = true;
+      journey.logInteraction({ extId: extId(p.conversation_id), phone: sess.phone, channel: 'voice', direction: 'in', meta: { conversationId: p.conversation_id, web: true } }).catch(() => {});
+    }
+  }
+  if (name === 'vendor_decision' && (!sess || sess.k !== 'v') && !V().phoneNumberId) return { ok: false, error: 'session', say_hint: 'Ask them to answer the offer in the Vendor App.' };
+  const started = Date.now();
+  try {
+    const out = await fn(p);
+    log.info(`[voice] tool ${name} ${Date.now() - started}ms`);
+    return out;
+  } catch (e) {
+    log.warn(`[voice] tool ${name} failed: ${e.message}`);
+    // Never invent data: tell the agent the lookup failed so it says so and offers a callback.
+    return { ok: false, error: e.code || 'error', message: e.message, say_hint: 'Something went wrong on our side. Do not guess — apologise, take the details and promise a callback, or connect a colleague.' };
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Post-call webhook
+ * ------------------------------------------------------------------ */
+/** ElevenLabs-Signature: t=<unix>,v0=<hex HMAC-SHA256(secret, `${t}.${rawBody}`)>, 30 min tolerance (as in their SDK). */
+export function verifySignature(header, rawBody, secret = V().webhookSecret, toleranceSec = 1800) {
+  if (!secret || !header || !rawBody) return false;
+  const parts = Object.fromEntries(String(header).split(',').map((kv) => kv.trim().split('=')).filter((x) => x.length === 2));
+  const t = Number(parts.t);
+  if (!t || Math.abs(Date.now() / 1000 - t) > toleranceSec) return false;
+  const want = crypto.createHmac('sha256', secret).update(`${t}.${rawBody.toString('utf8')}`).digest('hex');
+  const got = String(parts.v0 || '');
+  return got.length === want.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
+}
+
+const GOODBYE = /\b(bye|thank(s| you)|dhanyavaad|dhanyavad|shukriya|theek hai bas|ok bye|chalo|धन्यवाद|शुक्रिया|बाय)\b/i;
+const BOT_Q = /\b(robot|bot|machine|computer|recorded voice|real person|insaan|insan|asli|ai ho|are you (an )?ai)\b/i;
+const ANGRY = /\b(worst|useless|bakwas|bekaar|complaint|cheat|fraud|pagal|ghatiya|bewakoof)\b/i;
+const DISTRESS = /\b(accident|injur|hurt|blood|khoon|chot|scared|darr|help me|bachao)\b/i;
+
+export async function onPostCall(evt) {
+  const type = evt?.type;
+  const d = evt?.data || {};
+  if (type === 'call_initiation_failure') {
+    log.warn(`[voice] outbound call failed (${d.failure_reason || 'unknown'}) conv ${d.conversation_id}`);
+    await journey.logInteraction({ extId: extId(d.conversation_id), phone: normalizeMobile(d.metadata?.body?.to_number || d.metadata?.body?.To || ''), channel: 'voice', direction: 'out', endedAt: new Date().toISOString(), meta: { failure: d.failure_reason || 'unknown' } });
+    return { ok: true };
+  }
+  if (type !== 'post_call_transcription') return { ok: true, ignored: type || null };
+
+  const dyn = d.conversation_initiation_client_data?.dynamic_variables || {};
+  const st = calls.get(d.conversation_id) || {};
+  const sess = readSession(dyn.session_key);
+  const web = !!sess;
+  const phone = normalizeMobile(sess?.phone || dyn.system__caller_id || st.phone || '');
+  const purpose = dyn.call_purpose || 'inbound';
+  const transcript = (d.transcript || []).filter((x) => x.message).map((x) => `${x.role === 'agent' ? 'Agent' : 'Customer'} [${x.time_in_call_secs ?? '-'}s]: ${x.message}`).join('\n');
+  const userText = (d.transcript || []).filter((x) => x.role === 'user').map((x) => x.message || '').join(' ');
+  const lastUser = [...(d.transcript || [])].reverse().find((x) => x.role === 'user')?.message || '';
+  const toolsUsed = new Set((d.transcript || []).flatMap((x) => (x.tool_calls || []).map((tc) => tc.tool_name || tc.name)).filter(Boolean));
+  const row = await db.one('SELECT case_id FROM interactions WHERE ext_id = $1', [extId(d.conversation_id)]);
+  const caseId = st.caseId || row?.case_id || null;
+  const duration = d.metadata?.call_duration_secs ?? null;
+  const term = String(d.metadata?.termination_reason || '');
+  const agentEnded = /end_call|agent|transfer/i.test(term) || toolsUsed.has('end_call') || toolsUsed.has('transfer_to_number') || toolsUsed.has('escalate');
+  const vendorCall = purpose === 'vendor_offer' || sess?.k === 'v';
+  const dropped = !vendorCall && !caseId && !agentEnded && !GOODBYE.test(lastUser) && (duration ?? 0) >= 5 && purpose !== 'drop_callback';
+  const sentiment = DISTRESS.test(userText) ? 'distressed' : ANGRY.test(userText) ? 'angry' : 'calm';
+
+  await journey.logInteraction({
+    extId: extId(d.conversation_id), caseId, phone, channel: 'voice', direction: ['drop_callback', 'vendor_offer', 'update'].includes(purpose) ? 'out' : 'in',
+    startedAt: d.metadata?.start_time_unix_secs ? new Date(d.metadata.start_time_unix_secs * 1000).toISOString() : null,
+    endedAt: new Date().toISOString(), durationSec: duration, transcript, summary: d.analysis?.transcript_summary || null, sentiment,
+    intent: purpose, dropFlag: dropped,
+    meta: { conversationId: d.conversation_id, web, terminationReason: term || null, callSuccessful: d.analysis?.call_successful ?? null, botDetected: BOT_Q.test(userText), tools: [...toolsUsed] },
+  });
+  calls.delete(d.conversation_id);
+  if (dropped && isIndianMobile(phone)) await recoverDrop(phone, { web });
+  return { ok: true, dropped };
+}
+
+/* ------------------------------------------------------------------ *
+ * Drop recovery + outbound calls
+ * ------------------------------------------------------------------ */
+const recentCallbacks = new Map(); // phone → ts (one callback per 30 min)
+
+async function recoverDrop(phone, { web = false } = {}) {
+  if (botConfigured()) {
+    const ctx = await journey.contextForPhone(phone).catch(() => null);
+    await callBot('POST', '/api/notify', { phone, kind: 'call_dropped', caseId: ctx?.openCases?.[0]?.caseId || null, ...(web ? { channel: 'web' } : {}) })
+      .catch((e) => log.warn(`[voice] drop message failed: ${e.message}`));
+  }
+  if (web) return; // online-only: the chat message carries a "call again" prompt; no phone callback
+  const last = recentCallbacks.get(phone) || 0;
+  if (!outboundReady() || Date.now() - last < 30 * 60_000) return;
+  recentCallbacks.set(phone, Date.now());
+  setTimeout(() => {
+    initiationFor(phone, { purpose: 'drop_callback' })
+      .then((init) => outboundCall({ agentId: V().agentId, to: phone, dynamicVariables: init.dynamic_variables, firstMessage: init.conversation_config_override.agent.first_message }))
+      .catch((e) => log.warn(`[voice] drop callback failed: ${e.message}`));
+  }, V().callbackDelaySec * 1000).unref?.();
+}
+
+export const outboundReady = () => !!(V().apiKey && V().agentId && V().phoneNumberId);
+
+export async function outboundCall({ agentId, to, dynamicVariables = {}, firstMessage = null }) {
+  const m = normalizeMobile(to);
+  const path = V().telephony === 'sip' ? '/v1/convai/sip-trunk/outbound-call' : '/v1/convai/twilio/outbound-call';
+  const res = await fetch(`${V().apiBase}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'xi-api-key': V().apiKey },
+    body: JSON.stringify({
+      agent_id: agentId, agent_phone_number_id: V().phoneNumberId, to_number: `+91${m}`,
+      conversation_initiation_client_data: { dynamic_variables: dynamicVariables, ...(firstMessage ? { conversation_config_override: { agent: { first_message: firstMessage } } } : {}) },
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) throw new Error(`ElevenLabs outbound ${res.status}: ${data.message || data.detail?.message || JSON.stringify(data).slice(0, 200)}`);
+  log.info(`[voice] outbound call to ${mask(m)} · conv ${data.conversation_id || '-'}`);
+  if (data.conversation_id) callState(data.conversation_id, { phone: m });
+  return data;
+}
+
+/** Vendor bot: on every offer, ring the partner (Vendor App push goes out at the same time). */
+let wired = false;
+export function wireVoice() {
+  if (wired) return;
+  wired = true;
+  on('vendor.offered', async (e) => {
+    if (!V().vendorAgentId || !V().apiKey || !V().phoneNumberId || !e.caseId) return;
+    const a = await db.one(
+      `SELECT a.id, a.distance_km, a.accept_deadline, vd.mobile, vd.org, c.issue, c.incident, v.make, v.model
+         FROM assignments a JOIN vendors vd ON vd.id = a.vendor_id JOIN cases c ON c.id = a.case_id JOIN vehicles v ON v.id = c.vehicle_id
+        WHERE a.case_id = $1 AND a.status = 'offered' ORDER BY a.id DESC LIMIT 1`,
+      [e.caseId],
+    );
+    if (!a || !isIndianMobile(normalizeMobile(a.mobile))) return;
+    const secs = Math.max(0, Math.round((new Date(a.accept_deadline).getTime() - Date.now()) / 1000));
+    await outboundCall({
+      agentId: V().vendorAgentId, to: a.mobile,
+      dynamicVariables: {
+        call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: e.caseId, assignment_id: String(a.id),
+        service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: a.incident?.line1 || '', distance_km: String(a.distance_km ?? ''), accept_window_secs: String(secs), channel: 'phone', session_key: '',
+      },
+    }).catch((err) => log.warn(`[voice] vendor offer call failed: ${err.message}`));
+  });
+}

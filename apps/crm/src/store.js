@@ -25,7 +25,7 @@ export const useCrm = create((set, get) => ({
     try {
       localStorage.removeItem(USER_KEY);
     } catch {}
-    set({ token: null, user: null, cases: {}, vendors: {}, events: [], kpis: null });
+    set({ token: null, user: null, cases: {}, vendors: {}, events: [], kpis: null, waChats: {}, waMessages: {}, tasks: {} });
   },
 
   /* live data */
@@ -57,6 +57,34 @@ export const useCrm = create((set, get) => ({
   },
   pushEvent(e) {
     set({ events: [e, ...get().events].slice(0, 300) });
+  },
+
+  /* WhatsApp live chat (bot hand-offs) */
+  waChats: {}, // by phone
+  waMessages: {}, // phone → messages (only for chats opened in this session)
+  async loadWaChats() {
+    const list = await api.get('/api/crm/whatsapp/chats');
+    set({ waChats: Object.fromEntries(list.map((c) => [c.phone, c])) });
+  },
+  applyWa({ chat, message }) {
+    if (chat) set({ waChats: { ...get().waChats, [chat.phone]: { ...(get().waChats[chat.phone] || {}), ...chat } } });
+    if (message && chat && get().waMessages[chat.phone]) {
+      const cur = get().waMessages[chat.phone];
+      if (!cur.some((m) => m.id === message.id)) set({ waMessages: { ...get().waMessages, [chat.phone]: [...cur, message] } });
+    }
+  },
+  setWaMessages(phone, list) {
+    set({ waMessages: { ...get().waMessages, [phone]: list } });
+  },
+
+  /* Automation journey: human queue (escalations, safety, low CSAT…) */
+  tasks: {}, // by id
+  async loadTasks(status = 'open') {
+    const list = await api.get(`/api/crm/journey/tasks?status=${status}`);
+    set({ tasks: { ...(status === 'open' ? Object.fromEntries(Object.entries(get().tasks).filter(([, t]) => t.status === 'done')) : get().tasks), ...Object.fromEntries(list.map((t) => [t.id, t])) } });
+  },
+  upsertTask(t) {
+    set({ tasks: { ...get().tasks, [t.id]: { ...(get().tasks[t.id] || {}), ...t } } });
   },
 
   toast: null,

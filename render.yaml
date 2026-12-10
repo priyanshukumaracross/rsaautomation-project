@@ -38,3 +38,63 @@ services:
         value: en
       - key: AUTO_SEED
         value: "true" # seeds demo data only when the database is empty
+      # ── WhatsApp bot (service below) ──
+      - key: BOT_URL
+        sync: false # the bot service URL, e.g. https://rsa-whatsapp-bot.onrender.com
+      - key: BOT_API_KEY
+        sync: false # long random secret — the SAME value on both services
+      # Automation journey + voice bot (optional until the voice pilot)
+      - key: VOICE_TOOL_SECRET
+        generateValue: true
+      - key: ELEVENLABS_WEBHOOK_SECRET
+        sync: false
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: ELEVENLABS_AGENT_ID
+        sync: false
+      - key: ELEVENLABS_PHONE_NUMBER_ID
+        sync: false
+      - key: ELEVENLABS_VENDOR_AGENT_ID
+        sync: false
+      - key: EVENT_WEBHOOK_URLS
+        sync: false
+
+  # WhatsApp bot (whatsapp-bot/): Tata Omni webhook → conversation → cases in the API; case updates → WhatsApp;
+  # live-chat hand-offs → CRM "WhatsApp" inbox.
+  - type: web
+    name: rsa-whatsapp-bot
+    runtime: node
+    plan: starter # needed for the persistent disk (conversation state)
+    region: ohio
+    rootDir: .
+    buildCommand: npm ci --workspace whatsapp-bot --include-workspace-root=false
+    startCommand: npm start --workspace whatsapp-bot
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: bot-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: RSA_API_URL
+        sync: false # the API URL, e.g. https://rsaautomation-project.onrender.com
+      - key: BOT_API_KEY
+        sync: false # same value as BOT_API_KEY on the API
+      - key: TATA_WA_URL
+        value: https://wb.omni.tatatelebusiness.com/whatsapp-cloud/messages
+      - key: TATA_WA_API_KEY
+        sync: false # Omni access token (same as the API's)
+      - key: TATA_WEBHOOK_SECRET
+        sync: false # optional: Tata must send it as x-webhook-secret (or ?secret=) on the inbound webhook
+      - key: ANTHROPIC_API_KEY
+        sync: false # optional: Claude understands free text (English / Hindi / Hinglish); without it, keyword rules
+      - key: AI_MODEL
+        value: claude-opus-5-5
+      - key: AI_EFFORT
+        value: low

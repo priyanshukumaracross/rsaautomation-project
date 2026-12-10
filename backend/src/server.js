@@ -22,6 +22,9 @@ async function main() {
     else log.info(`WhatsApp OTP via Tata · template "${waConfig().template}" (${waConfig().lang})`);
   }
 
+  if (config.bot.url) log.info(`WhatsApp bot connected at ${config.bot.url}${config.bot.apiKey ? '' : ' — BOT_API_KEY is NOT set, the bot cannot call the API'}`);
+  else if (config.bot.apiKey) log.warn('BOT_API_KEY is set but BOT_URL is not — case updates will not reach WhatsApp.');
+
   if (config.isProd) {
     if (!config.corsOrigins.length) log.warn('CORS_ORIGINS is empty — browsers on the Vercel sites will be blocked. Set it to the three app URLs.');
     else log.info(`CORS allowed origins: ${config.corsOrigins.join(', ')}`);

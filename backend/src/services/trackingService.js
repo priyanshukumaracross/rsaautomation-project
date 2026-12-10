@@ -45,7 +45,12 @@ export async function refreshPartnerRoute(caseId, { force = false } = {}) {
   routing.add(caseId);
   lastRoute.set(caseId, Date.now());
   try {
-    const c = await db.one('SELECT id, status, customer_id, vendor_id, incident, drop_loc, partner_loc FROM cases WHERE id = $1', [caseId]);
+    const c = await db.one('SELECT id, status, customer_id, vendor_id, incident, drop_loc, drop_route, partner_loc FROM cases WHERE id = $1', [caseId]);
+    // The incident → drop route was a straight-line fallback (router down at booking time): try the roads again.
+    if (c?.drop_route?.source === 'air' && c.drop_loc && !c.drop_loc.tbd) {
+      const dr = await route(c.incident, c.drop_loc);
+      if (dr?.source === 'osrm') await db.query('UPDATE cases SET drop_route = $2::jsonb WHERE id = $1', [caseId, json(dr)]);
+    }
     const target = c && targetFor(c);
     if (!target || !c.partner_loc) return;
     const rt = await route(c.partner_loc, target);

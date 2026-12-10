@@ -1,0 +1,53 @@
+/** CRM — automation journey: human queue, AI case summary, bot/human ownership, KPIs. */
+import { Router } from 'express';
+import { db } from '../db/index.js';
+import { requireRole } from '../lib/auth.js';
+import { parse, z } from '../lib/validate.js';
+import { notFound } from '../lib/errors.js';
+import * as journey from '../services/journeyService.js';
+
+const r = Router();
+r.use(requireRole('crm'));
+const user = (req) => ({ sub: req.auth.sub, name: req.auth.name });
+
+r.get('/tasks', async (req, res) => {
+  const { status } = parse(z.object({ status: z.enum(['open', 'done', 'all']).default('open') }), req.query);
+  res.json(await journey.listTasks({ status }));
+});
+r.post('/tasks/:id/take', async (req, res) => res.json(await journey.takeTask(Number(req.params.id), user(req))));
+r.post('/tasks/:id/resolve', async (req, res) => {
+  const b = parse(z.object({ resolution: z.string().trim().max(500).default(''), handBack: z.boolean().default(false) }), req.body || {});
+  res.json(await journey.resolveTask(Number(req.params.id), user(req), b));
+});
+
+r.get('/cases/:id/summary', async (req, res) => {
+  const c = await db.one('SELECT ai_summary FROM cases WHERE id = $1', [req.params.id]);
+  if (!c) throw notFound('Case not found.');
+  res.json(c.ai_summary || (await journey.refreshSummary(req.params.id)));
+});
+r.post('/cases/:id/summary', async (req, res) => res.json(await journey.refreshSummary(req.params.id, req.body?.trigger || null)));
+
+r.post('/cases/:id/owner', async (req, res) => {
+  const { owner } = parse(z.object({ owner: z.enum(['bot', 'human']) }), req.body);
+  await journey.setOwner(req.params.id, owner, user(req));
+  res.json({ ok: true });
+});
+r.post('/cases/:id/escalate', async (req, res) => {
+  const { reason } = parse(z.object({ reason: z.string().trim().min(3).max(300) }), req.body);
+  res.json(await journey.escalate(req.params.id, { trigger: 'agent', reason, actor: `crm:${req.auth.sub}`, notifyCustomer: false }));
+});
+
+r.get('/cases/:id/interactions', async (req, res) => {
+  res.json(await db.many(
+    `SELECT id, channel, direction, started_at, ended_at, duration_sec, summary, sentiment, intent, drop_flag, recording_url, transcript, meta
+       FROM interactions WHERE case_id = $1 ORDER BY started_at`,
+    [req.params.id],
+  ));
+});
+
+r.get('/kpis', async (req, res) => {
+  const { days } = parse(z.object({ days: z.coerce.number().int().min(1).max(90).default(7) }), req.query);
+  res.json(await journey.kpis({ days }));
+});
+
+export default r;

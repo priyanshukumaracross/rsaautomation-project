@@ -3,6 +3,9 @@ import { acceptTotal, dispatchTotal, acceptWarn, dispatchWarn, win, awaitingMove
 import { useV, myCase, INPROG } from '../store.js';
 import { Ic, st, cx, Plate, Swipe, cd, fT, fDur, gmapsUrl, mapsQ, useNow } from '../ui/kit.jsx';
 import { VMap } from '../ui/VMap.jsx';
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '../lib/api.js';
+import { useVoiceCall, fmtSecs } from '../lib/voiceCall.js';
 import { accept, rejectSheet, dispatchSheet, releaseSheet, advanceStatus, dspErrors, cleanName, cleanPlate, cleanMob } from '../actions.jsx';
 
 /* ---------------- VCRF state helpers ---------------- */
@@ -11,6 +14,17 @@ export const vDone = (c) => c.vcrfStatus === 'ready' || !!(c.vcrf?.pickup?.done 
 export const vPending = (c) => c.status === 'completed' && vUnlocked(c) && !vDone(c);
 
 /* ---------------- building blocks ---------------- */
+/** What the customer told the AI assistant when reporting the problem. */
+function IntakeCard({ k }) {
+  return (
+    <div className="sec-card"><h3><Ic n="msg" c="xs" /> Customer's report (AI assistant)</h3>
+      {k.emergency && <div className="alarm-band" style={{ margin: '0 0 10px' }} role="alert"><Ic n="alert" /><span>Customer may be in danger — reach them first.</span></div>}
+      {k.summary && <div className="desc"><small>Summary</small>{k.summary}</div>}
+      {k.answers?.length > 0 && <dl className="ro">{k.answers.map((x, i) => <div key={i} className="full"><dt>{x.q}</dt><dd>{x.a}</dd></div>)}</dl>}
+    </div>
+  );
+}
+
 export function CustBlock({ c }) {
   const full = c.customer.full;
   const ini = c.customer.name.split(' ').map((x) => x[0]).join('').slice(0, 2);
@@ -90,6 +104,43 @@ export function Job({ p }) {
   return <JobCancelled c={c} />;
 }
 
+/* ---------------- Answer an offer by voice (AI agent, in the app) ---------------- */
+let voiceAvail = null; // null = unknown; cached per page load
+function useVoiceAvailable() {
+  const [ok, setOk] = useState(voiceAvail);
+  useEffect(() => {
+    if (voiceAvail !== null) return;
+    api.get('/api/vendor/voice').then((r) => setOk((voiceAvail = !!r.available))).catch(() => setOk((voiceAvail = false)));
+  }, []);
+  return ok;
+}
+
+function VoiceOffer({ c }) {
+  const ok = useVoiceAvailable();
+  const call = useVoiceCall(useCallback(() => api.post(`/api/vendor/cases/${encodeURIComponent(c.id)}/voice-call`, {}), [c.id]));
+  if (!ok) return null;
+  const { state, speaking, muted, error, secs, lines, start, end, toggleMute } = call;
+  const last = lines[lines.length - 1];
+  if (state === 'idle' || state === 'ended' || state === 'error') {
+    return (
+      <div className="sec-card voice-offer">
+        <button className="btn btn-voice" onClick={() => start()}><Ic n="phone" c="s" /> Answer by voice</button>
+        <small className="xs muted">{error || (state === 'ended' ? `Call ended · ${fmtSecs(secs)}` : 'Talk to our assistant — say yes or no and your ETA, hands-free.')}</small>
+      </div>
+    );
+  }
+  return (
+    <div className="sec-card voice-offer live" role="status" aria-live="polite">
+      <div className="row between"><b>{state === 'connecting' ? 'Connecting…' : `${speaking ? 'Assistant speaking' : 'Listening'} · ${fmtSecs(secs)}`}</b>
+        <div className="row" style={{ gap: 8 }}>
+          <button className={cx('icon-btn', muted && 'on')} onClick={toggleMute} disabled={state !== 'live'} aria-pressed={muted} aria-label={muted ? 'Unmute' : 'Mute'}><Ic n={muted ? 'mute' : 'sound'} /></button>
+          <button className="icon-btn end" onClick={end} aria-label="End call"><Ic n="x" /></button>
+        </div></div>
+      {last && <p className="sm" style={{ margin: '8px 0 0' }}>{last.who === 'ai' ? '🤖 ' : '🗣 '}{last.text}</p>}
+    </div>
+  );
+}
+
 function JobOffer({ c }) {
   const go = useV((s) => s.go);
   const svc = SERVICES[c.svc];
@@ -105,7 +156,7 @@ function JobOffer({ c }) {
         <svg viewBox="0 0 200 200"><circle cx="100" cy="100" r="88" fill="none" stroke="rgba(255,255,255,.12)" strokeWidth="12" /><circle cx="100" cy="100" r="88" fill="none" stroke={hot ? '#FF5A5F' : 'var(--orange)'} strokeWidth="12" strokeLinecap="round" strokeDasharray="553" strokeDashoffset={553 * (1 - frac)} /></svg>
         <div className="c"><b>{cd(rem)}</b><span>to accept</span></div></div></div>
       <div className="svc">{svc.t}</div>
-      <div className="meta"><span className="ochip"><Ic n="route" c="xs" /> {`${c.distKm} km · ~${etaMinutes(c.distKm)} min away`}</span>{c.tow && <span className="ochip"><Ic n="flag" c="xs" /> Drop +{c.dropKm} km</span>}</div>
+      <div className="meta"><span className="ochip"><Ic n="route" c="xs" /> {`${c.distKm} km · ~${etaMinutes(c.distKm)} min away`}</span>{c.tow && <span className="ochip"><Ic n="flag" c="xs" /> Drop +{c.dropKm} km</span>}{(c.channel === 'whatsapp' || c.channel === 'chat') && <span className="ochip"><Ic n="msg" c="xs" /> {c.channel === 'chat' ? 'Booked via AI chat' : 'Booked on WhatsApp'}</span>}</div>
       <div className="offer-body">
         <div className="sec-card"><h3><Ic n="pin" c="xs" /> Incident location</h3>
           <div className="mini-map"><VMap c={c} mode="mini" /><span className="map-tag" style={{ zIndex: 500 }}>Live map · OpenStreetMap</span></div>
@@ -118,9 +169,12 @@ function JobOffer({ c }) {
             <div className="full"><dt>Plan benefit</dt><dd>{svc.benefit} · {c.paid ? 'paid by customer' : 'covered'}</dd></div>
             <div><dt>Payout</dt><dd>₹{c.payout}</dd></div></dl>
           <div className="desc"><small>Breakdown / incident description</small>{c.desc}</div>
-          {c.remarks && <div className="desc rem"><small>Customer remarks</small>{c.remarks}</div>}</div>
+          {c.remarks && <div className="desc rem"><small>Customer remarks</small>{c.remarks}</div>}
+          {c.waUpdates && <div className="desc"><small>Chat updates</small>The customer gets your status updates (accepted, on the way, reached, completed) in their chat automatically.</div>}</div>
+        {c.intake && <IntakeCard k={c.intake} />}
         <div className="sec-card"><h3><Ic n="user" c="xs" /> Customer</h3><CustBlock c={c} /></div>
         <div className="sec-card"><h3><Ic n="car" c="xs" /> Vehicle</h3><VehBlock c={c} /></div>
+        <VoiceOffer c={c} />
         <div className="offer-cta"><button className="btn btn-reject" onClick={() => rejectSheet(c.id)}>Reject</button>
           <button className="btn btn-accept" onClick={() => accept(c.id)}><i className="fill" style={{ width: `${(1 - frac) * 100}%` }} /><span>Accept case</span></button></div>
       </div>
@@ -157,6 +211,7 @@ function JobDispatch({ c }) {
         <div className="sec-card"><h3><Ic n="wrench" c="xs" /> Service requirement</h3>
           <div className="row"><span className="svc-ic"><Ic n={svc.ic} /></span><div className="grow"><b className="h-s">{svc.t}</b><div className="sm muted">{c.distKm} km to incident{c.tow ? ` · ${c.dropKm} km to drop` : ''}</div></div></div>
           <div className="desc"><small>Incident description</small>{c.desc}</div>{c.remarks && <div className="desc rem"><small>Customer remarks</small>{c.remarks}</div>}</div>
+        {c.intake && <IntakeCard k={c.intake} />}
         <div className="sec-card"><h3><Ic n="tow" c="xs" /> Vehicle & driver details</h3>
           <p className="sm muted" style={{ margin: 0 }}>Shared with Across Assist and the customer when you dispatch.</p>
           <div className="field"><label id="vtl">Vehicle type *</label>

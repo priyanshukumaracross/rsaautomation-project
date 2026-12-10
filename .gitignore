@@ -9,3 +9,7 @@ backend/.data/
 .DS_Store
 *.log
 .vercel
+
+# WhatsApp bot: local conversation store, standalone lockfile (root workspace lock is used)
+whatsapp-bot/data/
+whatsapp-bot/package-lock.json

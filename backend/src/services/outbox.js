@@ -10,6 +10,7 @@ import { db, json } from '../db/index.js';
 import { toCustomer, toVendor, toCrm, toCase } from '../realtime/hub.js';
 import { EVENTS } from '@rsa/shared';
 import { log } from '../lib/logger.js';
+import { publishAudit } from './eventBus.js';
 
 export class Outbox {
   constructor() {
@@ -28,6 +29,7 @@ export class Outbox {
       [caseId, vendorId, type, actor, detail, tone, json(data)],
     );
     this.emits.push(() => toCrm(EVENTS.CRM_EVENT, row));
+    this.emits.push(() => publishAudit(row)); // journey events (webhooks + in-process listeners)
     return row;
   }
 
