@@ -266,6 +266,11 @@ test('vendor answers an offer by voice: window extended, session bound to the as
     assert.equal(s.conversationToken, 'tok');
     assert.ok(s.acceptDeadline - Date.now() > 80_000, 'accept window extended to ~90 s');
     assert.ok(Number(s.dynamicVariables.accept_window_secs) >= 80);
+    // The agent gets the whole job, not just the headline.
+    const d = s.dynamicVariables.case_details;
+    for (const part of ['Problem', 'Vehicle:', 'Breakdown location: Sohna Road', 'Payout']) assert.ok(d.includes(part), `brief has ${part}`);
+    assert.ok(s.dynamicVariables.problem.length > 0);
+    assert.ok(!/9999999999/.test(d), 'customer number is not shared before acceptance');
     assert.equal(voice.readSession(s.dynamicVariables.session_key).aid, a.id);
     // Another partner can't start a call on this offer.
     await assert.rejects(voice.startVendorWebCall('VND-2087', id), /no longer open/);

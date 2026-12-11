@@ -125,6 +125,20 @@ function ActiveCall({ caseId, c }) {
     start();
   }, [start]);
 
+  // Safety net: once the answer is recorded (offer no longer "offered"), hang up after the agent's closing line
+  // even if it forgets to end the call — 6 s of the agent not speaking, 20 s at most.
+  const decided = !!c && c.status !== 'offered';
+  useEffect(() => {
+    if (!decided || state !== 'live' || speaking) return;
+    const t = setTimeout(end, 6000);
+    return () => clearTimeout(t);
+  }, [decided, state, speaking, end]);
+  useEffect(() => {
+    if (!decided || state !== 'live') return;
+    const t = setTimeout(end, 20000);
+    return () => clearTimeout(t);
+  }, [decided, state, end]);
+
   // Close shortly after the call ends (the agent ends it after recording the answer).
   useEffect(() => {
     if (state !== 'ended' || closing) return;

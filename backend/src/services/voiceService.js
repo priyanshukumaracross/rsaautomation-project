@@ -114,15 +114,45 @@ export async function startCustomerWebCall(customerId, { lat, lng, accuracy } = 
   return { conversationToken: token, connectionType: 'webrtc', dynamicVariables: vars };
 }
 
+/* Everything the partner may ask about, in one place for the agent. The customer's number is NOT included —
+ * like the app, it is shared after acceptance. */
+const placeOf = (loc) => [loc?.line1, loc?.landmark ? `near ${loc.landmark}` : null, loc?.line2, loc?.city].filter(Boolean).join(', ');
+function offerBrief(a) {
+  const it = a.intake || {};
+  const issue = ISSUES[a.issue] || {};
+  const problem = [it.summary, a.description].filter(Boolean).filter((x, i, arr) => arr.indexOf(x) === i).join(' — ') || issue.sub || issue.t || a.issue;
+  const answers = (it.answers || []).filter((x) => x?.q && x?.a).map((x) => `${x.q} ${x.a}`);
+  const lines = [
+    `Service needed: ${SERVICES[issue.svc]?.t || issue.t || a.service}${a.tow ? ' (towing)' : ' (on-the-spot help)'}`,
+    `Problem in the customer's words: ${problem}`,
+    answers.length ? `Customer's answers: ${answers.join('; ')}` : null,
+    it.emergency || a.safety ? 'SAFETY: the customer said they are NOT at a safe place — priority case.' : null,
+    `Vehicle: ${[a.color, a.make, a.model, a.year ? `(${a.year})` : null].filter(Boolean).join(' ')} · ${a.vtype || ''}${a.fuel ? ` · ${a.fuel}` : ''} · registration ${a.reg}`,
+    `Breakdown location: ${placeOf(a.incident) || 'pinned on the map in the app'} · about ${a.distance_km ?? '?'} km from the partner`,
+    a.tow && a.drop_loc ? `Drop (tow to): ${[a.drop_loc.label, a.drop_loc.line1, a.drop_loc.line2].filter(Boolean).join(', ')}${a.drop_km != null ? ` · about ${a.drop_km} km after pickup` : ''}` : null,
+    a.remarks ? `Remarks: ${String(a.remarks).slice(0, 400)}` : null,
+    `Customer: ${a.first_name || 'customer'}${a.language ? ` · prefers ${a.language === 'hi' ? 'Hindi' : 'English'}` : ''} (mobile number is shown in the app after accepting)`,
+    a.promised_eta_min ? `Customer has been told help arrives within about ${a.promised_eta_min} minutes.` : null,
+    `Payout for this job: ₹${a.payout ?? '—'} · ${a.paid ? 'paid by the customer' : 'covered by the customer\'s plan'}`,
+    `Request ${a.case_id || ''} created at ${new Date(a.created_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}`,
+  ].filter(Boolean);
+  return { problem: String(problem).slice(0, 300), details: lines.join('\n') };
+}
+
 /** Partner taps "Answer by voice" on an open offer in the Vendor App. */
 export async function startVendorWebCall(vendorId, caseId) {
   if (!webCallsReady('vendor')) throw new HttpError(503, 'voice_not_configured', 'Voice offers are not set up yet.');
   const a = await db.one(
-    `SELECT a.id, a.distance_km, a.accept_deadline, vd.id AS vendor_id, vd.mobile, vd.org, c.issue, c.incident, v.make, v.model
-       FROM assignments a JOIN vendors vd ON vd.id = a.vendor_id JOIN cases c ON c.id = a.case_id JOIN vehicles v ON v.id = c.vehicle_id
+    `SELECT a.id, a.distance_km, a.drop_km, a.payout, a.accept_deadline, vd.id AS vendor_id, vd.mobile, vd.org,
+            c.issue, c.service, c.tow, c.paid, c.incident, c.drop_loc, c.description, c.remarks, c.intake, c.safety,
+            c.promised_eta_min, c.language, c.created_at, cu.first_name,
+            v.make, v.model, v.reg, v.type AS vtype, v.fuel, v.color, v.year
+       FROM assignments a JOIN vendors vd ON vd.id = a.vendor_id JOIN cases c ON c.id = a.case_id
+       JOIN vehicles v ON v.id = c.vehicle_id JOIN customers cu ON cu.id = c.customer_id
       WHERE a.case_id = $1 AND a.vendor_id = $2 AND a.status = 'offered' ORDER BY a.id DESC LIMIT 1`,
     [caseId, String(vendorId)],
   );
+  if (a) a.case_id = caseId;
   if (!a) throw new HttpError(409, 'offer_closed', 'This offer is no longer open.');
   // A spoken answer needs more than the 30 s tap window (mic permission, connect, hearing the case read out):
   // answering by voice gives the partner at least VOICE_ACCEPT_WINDOW_SEC from now.
@@ -134,10 +164,12 @@ export async function startVendorWebCall(vendorId, caseId) {
   if (!ext) throw new HttpError(409, 'offer_closed', 'This offer is no longer open.');
   a.accept_deadline = ext.accept_deadline;
   const secs = Math.max(0, Math.round((new Date(a.accept_deadline).getTime() - Date.now()) / 1000));
+  const brief = offerBrief(a);
   const vars = {
     call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
-    service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: a.incident?.line1 || '', distance_km: String(a.distance_km ?? ''),
+    service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''),
     accept_window_secs: String(secs), channel: 'web',
+    problem: brief.problem, case_details: brief.details,
     session_key: signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), aid: Number(a.id) }),
   };
   const token = await conversationToken(V().vendorAgentId, `vendor-${a.vendor_id}`);
@@ -414,15 +446,15 @@ const TOOLS = {
   /** Vendor acceptance call (vendor agent). */
   async vendor_decision(p) {
     const a = await db.one(`SELECT id, case_id, vendor_id, status FROM assignments WHERE id = $1`, [Number(p.session?.aid || p.assignment_id)]);
-    if (p.session && a && String(a.vendor_id) !== String(p.session.vid)) return { ok: false, say_hint: 'This offer is no longer open — thank them and end the call.' };
-    if (!a || a.status !== 'offered') return { ok: false, say_hint: 'This offer is no longer open — thank them and end the call.' };
+    if (p.session && a && String(a.vendor_id) !== String(p.session.vid)) return { ok: false, say_hint: 'This offer is no longer open. Say so in one line, thank them, then call end_call.' };
+    if (!a || a.status !== 'offered') return { ok: false, say_hint: 'This offer is no longer open (it moved to another partner or timed out). Say so in one line, thank them, then call end_call.' };
     if (p.accept) {
       await cases.acceptCase(a.vendor_id, a.case_id);
       if (Number.isFinite(Number(p.eta_minutes))) await db.query('UPDATE cases SET eta_min = COALESCE(eta_min, $2) WHERE id = $1', [a.case_id, Math.round(Number(p.eta_minutes))]);
-      return { ok: true, accepted: true, say_hint: 'Thank them; details are in the Vendor App — dispatch the vehicle there now.' };
+      return { ok: true, accepted: true, say_hint: 'Recorded as ACCEPTED. In one or two short sentences: thank them, tell them to enter the driver and vehicle in the Vendor App and dispatch now (the customer\'s number is visible there now). Then say goodbye and immediately call end_call.' };
     }
     await cases.rejectCase(a.vendor_id, a.case_id, String(p.reason || 'Declined on call').slice(0, 200));
-    return { ok: true, accepted: false, say_hint: 'Thank them and end the call.' };
+    return { ok: true, accepted: false, say_hint: 'Recorded as DECLINED. Thank them in one short sentence, say goodbye, then immediately call end_call.' };
   },
 };
 
@@ -581,7 +613,7 @@ export function wireVoice() {
       agentId: V().vendorAgentId, to: a.mobile,
       dynamicVariables: {
         call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: e.caseId, assignment_id: String(a.id),
-        service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: a.incident?.line1 || '', distance_km: String(a.distance_km ?? ''), accept_window_secs: String(secs), channel: 'phone', session_key: '',
+        service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: a.incident?.line1 || '', distance_km: String(a.distance_km ?? ''), accept_window_secs: String(secs), channel: 'phone', session_key: '', problem: '', case_details: '',
       },
     }).catch((err) => log.warn(`[voice] vendor offer call failed: ${err.message}`));
   });

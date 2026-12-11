@@ -14,7 +14,8 @@
  *   ELEVENLABS_LLM=...                optional model id from the agent's LLM list (defaults to the account default)
  *
  *   node backend/scripts/elevenlabs-setup.mjs            # dry run
- *   node backend/scripts/elevenlabs-setup.mjs --apply    # create tools + agents, prints their ids
+ *   node backend/scripts/elevenlabs-setup.mjs --apply    # create (or update, matched by name) tools + agents
+ *   ... --apply --only=vendor                            # update just the partner agent
  *
  * After --apply (web mode), in the ElevenLabs dashboard:
  *   1. Agents platform settings → Post-call webhook (HMAC): URL {PUBLIC_API_URL}/api/voice/elevenlabs/post-call,
@@ -28,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const apply = process.argv.includes('--apply');
+const only = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7); // customer | vendor | '' (both)
 const env = process.env;
 const API = (env.PUBLIC_API_URL || '').replace(/\/+$/, '');
 const BASE = (env.ELEVENLABS_API_BASE || 'https://api.elevenlabs.io').replace(/\/+$/, '');
@@ -95,7 +97,7 @@ const VENDOR_TOOLS = [
 ];
 
 const builtIns = (transfer) => ({
-  end_call: { type: 'system', name: 'end_call', description: 'End the call after the warm close, or after two silent check-ins.', params: { system_tool_type: 'end_call' } },
+  end_call: { type: 'system', name: 'end_call', description: 'End the call: right after the closing line once the request is done or the partner\'s answer is recorded, or after two silent check-ins.', params: { system_tool_type: 'end_call' } },
   language_detection: { type: 'system', name: 'language_detection', description: 'Switch between Hindi and English when the caller does.', params: { system_tool_type: 'language_detection' } },
   ...(transfer && !WEB && env.HUMAN_DESK_NUMBER
     ? {
@@ -134,7 +136,9 @@ const CUSTOMER_PLACEHOLDERS = {
 };
 const VENDOR_PLACEHOLDERS = {
   call_purpose: 'vendor_offer', persona_name: 'Neha', partner_name: 'Test Towing', case_id: 'C-TEST', assignment_id: '0', service: 'Flat tyre',
-  vehicle: 'Maruti Swift', area: 'Sohna Road, Gurugram', distance_km: '4.2', accept_window_secs: '30', channel: WEB ? 'web' : 'phone', session_key: 'test',
+  vehicle: 'Maruti Swift', area: 'Sohna Road, Gurugram', distance_km: '4.2', accept_window_secs: '90', channel: WEB ? 'web' : 'phone', session_key: 'test',
+  problem: 'Rear left tyre punctured, no working spare',
+  case_details: "Service needed: Flat tyre support (on-the-spot help)\nProblem in the customer's words: Rear left tyre punctured, no working spare\nVehicle: White Maruti Swift (2021) · 4 Wheeler · Petrol · registration HR 26 AB 1234\nBreakdown location: Sohna Road, near Subhash Chowk, Gurugram · about 4.2 km from the partner\nCustomer: Test (mobile number is shown in the app after accepting)\nPayout for this job: ₹450 · covered by the customer's plan",
 };
 
 async function el(method, p, body) {
@@ -180,15 +184,36 @@ async function upsertTool(t) {
   return id;
 }
 const ids = { customer: [], vendor: [] };
-for (const t of CUSTOMER_TOOLS) ids.customer.push(await upsertTool(t));
-for (const t of VENDOR_TOOLS) ids.vendor.push(await upsertTool(t));
+if (only !== 'vendor') for (const t of CUSTOMER_TOOLS) ids.customer.push(await upsertTool(t));
+if (only !== 'customer') for (const t of VENDOR_TOOLS) ids.vendor.push(await upsertTool(t));
 
-const customer = await el('POST', '/v1/convai/agents/create', agentBody({
+// Re-runs update the agents created earlier (same ids, so nothing changes on Render) instead of adding new ones.
+const agentsByName = new Map();
+if (apply) {
+  const res = await fetch(`${BASE}/v1/convai/agents?page_size=100`, { headers: { 'xi-api-key': env.ELEVENLABS_API_KEY } });
+  const data = await res.json().catch(() => ({}));
+  for (const a of data.agents || []) if (a?.name && a.agent_id && !agentsByName.has(a.name)) agentsByName.set(a.name, a.agent_id);
+}
+async function upsertAgent(body) {
+  const id = agentsByName.get(body.name);
+  if (!id) return el('POST', '/v1/convai/agents/create', body);
+  // Keep the LLM chosen in the dashboard unless ELEVENLABS_LLM is given.
+  if (!env.ELEVENLABS_LLM) {
+    const cur = await fetch(`${BASE}/v1/convai/agents/${id}`, { headers: { 'xi-api-key': env.ELEVENLABS_API_KEY } }).then((r) => r.json()).catch(() => ({}));
+    const llm = cur?.conversation_config?.agent?.prompt?.llm;
+    if (llm) body.conversation_config.agent.prompt.llm = llm;
+  }
+  await el('PATCH', `/v1/convai/agents/${id}`, body);
+  console.log(`  updated agent ${body.name}`);
+  return { agent_id: id };
+}
+
+const customer = only === 'vendor' ? { agent_id: '(unchanged)' } : await upsertAgent(agentBody({
   name: 'Across Assist — Helpline (Neha)', prompt: read('agent-prompt.md'), toolIds: ids.customer, transfer: true, placeholders: CUSTOMER_PLACEHOLDERS,
   // The API writes a personalised greeting into {{first_message}} (name, vehicle, open request) — no override needed.
   firstMessage: WEB ? '{{first_message}}' : 'Namaste, main {{persona_name}}, Across Assist roadside assistance se. Bataiye, main aapki kya madad kar sakti hoon?',
 }));
-const vendor = await el('POST', '/v1/convai/agents/create', agentBody({
+const vendor = only === 'customer' ? { agent_id: '(unchanged)' } : await upsertAgent(agentBody({
   name: 'Across Assist — Partner offers', prompt: read('vendor-agent-prompt.md'), toolIds: ids.vendor, transfer: false, placeholders: VENDOR_PLACEHOLDERS,
   firstMessage: 'Namaste, Across Assist se {{persona_name}} bol rahi hoon. Aapke liye ek naya case hai — {{service}}, {{area}} ke paas. Kya aap le sakte hain?',
 }));
