@@ -13,6 +13,9 @@ import { api } from '../lib/api.js';
 import { SND } from '../lib/sound.js';
 import { useVoiceCall, fmtSecs } from '../lib/voiceCall.js';
 import { startRinging, stopRinging } from '@rsa/shared/ringer';
+import { acceptTimerOn } from '../lib/sla.js';
+
+const RING_MS = 45_000;
 import { Ic, cx, cd, useNow } from './kit.jsx';
 
 let voiceAvail = null; // null = not checked yet
@@ -96,7 +99,7 @@ export function CallHost() {
   // Ring for each new offer that still has time left.
   useEffect(() => {
     if (!available) return;
-    const offer = cases.filter((c) => c.status === 'offered' && c.acceptDeadline - Date.now() > 8000).sort((a, b) => a.acceptDeadline - b.acceptDeadline)[0];
+    const offer = cases.filter((c) => c.status === 'offered' && (!acceptTimerOn() || c.acceptDeadline - Date.now() > 8000)).sort((a, b) => a.acceptDeadline - b.acceptDeadline)[0];
     if (offer) useCall.getState().ring(offer.id, offer.assignmentId);
   }, [cases, available]);
 
@@ -110,6 +113,12 @@ export function CallHost() {
   useEffect(() => {
     if (check && (check.expiresAt <= Date.now() || (checkCase && !['accepted', 'dispatched', 'enroute'].includes(checkCase.status)))) useCall.getState().cancelCheck(check.id);
   });
+  // Like a phone call: an unanswered offer stops ringing after VOICE_RING_SEC; the offer itself stays on screen.
+  useEffect(() => {
+    if (!ringing) return;
+    const t = setTimeout(() => useCall.getState().decline(), RING_MS);
+    return () => clearTimeout(t);
+  }, [ringing]);
   const ringingNow = !!ringCase || !!checkCase;
   useEffect(() => {
     if (!ringingNow || !SND.on) return;
@@ -153,7 +162,7 @@ export function CallHost() {
         <b>{svc?.t}</b>
         <span>{ringCase.vehicle.make} {ringCase.vehicle.model} · {ringCase.distKm} km away</span>
         <span className="sm">{ringCase.incident.l1}</span>
-        <span className="cd-chip">{cd(ringCase.acceptDeadline - Date.now())} to accept</span>
+        {acceptTimerOn() && <span className="cd-chip">{cd(ringCase.acceptDeadline - Date.now())} to accept</span>}
       </div>
       <div className="incall-b">
         <div><button className="incall-btn decline" onClick={() => useCall.getState().decline()} aria-label="Decline call"><Ic n="phone" /></button><small>Decline</small></div>
@@ -219,7 +228,7 @@ function ActiveCall({ caseId, ringId, c }) {
         {svc && <b>{svc.t}</b>}
         {c && <span>{c.vehicle.make} {c.vehicle.model} · {c.distKm} km away</span>}
         {ringId != null && <span className="cd-chip">Arrival check — tell us your new ETA</span>}
-        {ringId == null && c?.status === 'offered' && <span className="cd-chip">{cd(c.acceptDeadline - Date.now())} to accept</span>}
+        {ringId == null && c?.status === 'offered' && acceptTimerOn() && <span className="cd-chip">{cd(c.acceptDeadline - Date.now())} to accept</span>}
         {ringId == null && c && c.status !== 'offered' && <span className="cd-chip ok">{c.status === 'accepted' ? 'Accepted ✓ — dispatch in the app' : c.status === 'cancelled' ? 'Offer closed' : 'Updated'}</span>}
       </div>
       <div className="incall-cap">

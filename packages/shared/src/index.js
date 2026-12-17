@@ -111,7 +111,7 @@ export const CUSTOMER_CANCEL_REASONS = ['My vehicle started working', 'I got hel
  */
 export const SLA = Object.freeze({
   ACCEPT_MS: 30_000,
-  DISPATCH_MS: 60_000,
+  DISPATCH_MS: 120_000,
   NOT_MOVING_WARN_MS: 60_000, // after dispatch with no movement → alarm on the partner's phone
   NOT_MOVING_REASSIGN_MS: 120_000, // after dispatch with no movement → case reassigned
   MOVE_THRESHOLD_M: 150, // GPS displacement that counts as "the vehicle is moving"

@@ -11,7 +11,7 @@ import { Login, Home, Cases, CaseDetail, Alerts, Profile, openPendingOffer } fro
 import { Job } from './screens/job.jsx';
 import { Vcrf, Report } from './screens/vcrf.jsx';
 import { SERVICES } from '@rsa/shared';
-import { acceptTotal, acceptWarn, dispatchWarn, win, awaitingMovement } from './lib/sla.js';
+import { acceptTotal, acceptWarn, acceptTimerOn, dispatchWarn, win, awaitingMovement } from './lib/sla.js';
 
 const SCREENS = { login: Login, home: Home, job: Job, cases: Cases, case: CaseDetail, alerts: Alerts, profile: Profile, vcrf: Vcrf, report: Report };
 const NAV_SCREENS = ['home', 'cases', 'alerts', 'profile', 'case'];
@@ -143,7 +143,7 @@ export default function App() {
       for (const c of st.cases) {
         const k = c.assignmentId;
         const here = st.screen === 'job' && st.params.id === c.id;
-        if (c.status === 'offered') {
+        if (c.status === 'offered' && acceptTimerOn()) {
           const rem = c.acceptDeadline - now;
           if (rem <= acceptWarn(c) && rem > 0 && !warned.current[`a${k}`]) {
             warned.current[`a${k}`] = 1;
@@ -226,7 +226,7 @@ function CaseBar() {
   useNow(1000);
   const c = s.cases.filter((x) => ACTIVE.includes(x.status)).sort((a, b) => urg(a) - urg(b))[0];
   if (!c) return null;
-  const sub = c.status === 'offered' ? `New case · accept within ${cd(c.acceptDeadline - Date.now())}` : c.status === 'accepted' ? `Dispatch within ${cd(c.dispatchDeadline - Date.now())}` : null;
+  const sub = c.status === 'offered' ? (acceptTimerOn() ? `New case · accept within ${cd(c.acceptDeadline - Date.now())}` : 'New case · tap to review') : c.status === 'accepted' ? `Dispatch within ${cd(c.dispatchDeadline - Date.now())}` : null;
   return (
     <div className="case-bar" id="caseBar" onClick={() => s.go('job', { id: c.id })}>
       <span className="lv" /><div className="grow"><b>{SERVICES[c.svc].short} · {c.vehicle.reg}</b><br /><span>{sub || <><StatusBadge c={c} /> · {c.id.slice(-4)}</>}</span></div>

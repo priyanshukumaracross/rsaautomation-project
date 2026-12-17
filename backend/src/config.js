@@ -26,8 +26,11 @@ export const config = Object.freeze({
   corsOrigins: (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '').replace(/\/+$/, '')).filter(Boolean),
   otpMode: process.env.OTP_MODE || 'dev',
   engine: {
-    acceptMs: int(process.env.ACCEPT_SLA_SEC, 30) * 1000,
-    dispatchMs: int(process.env.DISPATCH_SLA_SEC, 60) * 1000,
+    // Acceptance countdown. OFF for now (ACCEPT_TIMER=on brings back the ACCEPT_SLA_SEC window): an offer then
+    // stays with the partner until they accept or reject, or the CRM reassigns it (kept as a 12-hour backstop).
+    acceptTimer: process.env.ACCEPT_TIMER === 'on',
+    acceptMs: (process.env.ACCEPT_TIMER === 'on' ? int(process.env.ACCEPT_SLA_SEC, 30) : 12 * 3600) * 1000,
+    dispatchMs: int(process.env.DISPATCH_SLA_SEC, 120) * 1000,
     // "Vehicle not moving" after dispatch (alarm + countdown + reassign). OFF by default so a partner's missed ETA
     // reaches the arrival-check call instead of being reassigned first. NOT_MOVING_CHECK=on brings it back.
     notMovingCheck: process.env.NOT_MOVING_CHECK === 'on',

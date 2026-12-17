@@ -13,6 +13,9 @@ export const slaCfg = () => ({
   ...(useV.getState().vendor?.sla || {}),
 });
 
+/** Acceptance countdown switched on at the server (off for now: offers wait for accept / reject). */
+export const acceptTimerOn = () => slaCfg().acceptTimer !== false;
+
 export const acceptTotal = (c) => (c.acceptDeadline && c.assignedAt ? c.acceptDeadline - c.assignedAt : slaCfg().acceptMs);
 export const dispatchTotal = (c) => (c.dispatchDeadline && c.times?.accepted ? c.dispatchDeadline - c.times.accepted : slaCfg().dispatchMs);
 export const acceptWarn = (c) => warnLeadMs(acceptTotal(c));

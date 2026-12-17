@@ -10,7 +10,7 @@
 import crypto from 'node:crypto';
 import { db } from '../db/index.js';
 import { config } from '../config.js';
-import { ISSUES, SERVICES, normalizeMobile, isIndianMobile, normPlate } from '@rsa/shared';
+import { ISSUES, SERVICES, CAPS, fleetTypesFor, normalizeMobile, isIndianMobile, normPlate } from '@rsa/shared';
 import * as cases from './caseService.js';
 import * as journey from './journeyService.js';
 import { findCustomerByPhone, issueForService, callBot, botConfigured } from './botService.js';
@@ -37,6 +37,38 @@ export function enNum(n) {
 export const digitsEn = (text) => String(text).replace(/\d+/g, (m) => (m.length >= 4 || (m.length > 1 && m[0] === '0') ? m.split('').map((d) => ONES[d]).join(' ') : enNum(Number(m))));
 /** "HR26AB1234" → "H R two six A B one two three four" */
 export const plateEn = (p) => String(p).replace(/[\s-]+/g, '').toUpperCase().split('').map((ch) => (/\d/.test(ch) ? ONES[ch] : ch)).join(' ');
+/** Amounts as words: 1460 → "one thousand four hundred sixty" (digitsEn would read it digit by digit). */
+export const amountEn = (n) => {
+  const v = Math.round(Number(n) || 0);
+  if (v < 1000) return enNum(v);
+  if (v < 100000) return `${enNum(Math.floor(v / 1000))} thousand${v % 1000 ? ` ${enNum(v % 1000)}` : ''}`;
+  return String(v).split('').map((d) => ONES[d]).join(' ');
+};
+/** Distance for speech: "less than one kilometre", "three point five kilometre", "twelve kilometre". */
+const kmEn = (km) => {
+  const v = Number(km);
+  if (!Number.isFinite(v)) return null;
+  if (v < 1) return 'ek kilometre se kam';
+  if (v < 10 && Math.round(v * 10) % 10) return `${enNum(Math.floor(v))} point ${enNum(Math.round(v * 10) % 10)} kilometre`;
+  return `${enNum(Math.round(v))} kilometre`;
+};
+/** "HUDA, Sector 45, Gurgaon, Haryana, 122022" → "HUDA, Sector 45, Gurgaon" (no PIN code / state read out). */
+const STATES = /^(haryana|delhi|new delhi|uttar pradesh|up|rajasthan|punjab|maharashtra|karnataka|tamil nadu|telangana|gujarat|india|west bengal|madhya pradesh|bihar|kerala)$/i;
+const shortPlace = (loc) => {
+  const parts = String(loc?.line1 || '').split(',').map((x) => x.replace(/\b\d{6}\b/g, '').trim()).filter((x) => x && !STATES.test(x));
+  if (!parts.length && loc?.city) parts.push(loc.city);
+  return [...parts.slice(0, 3), loc?.landmark ? `near ${loc.landmark}` : null].filter(Boolean).join(', ');
+};
+/** Fleet code → what to call it on a call: "4W FBT" → "four-wheeler flatbed tow truck". */
+const fleetLabel = (code) => {
+  const t = (CAPS.find(([k]) => k === code) || [])[1];
+  if (!t) return code ? `service vehicle (${code})` : null;
+  return /flatbed|lift|truck/i.test(t) ? `${t.replace(/truck/i, '').trim()} tow truck`.replace(/\s+/g, ' ') : t;
+};
+/** "Ajay Ji" → "Ajay" (the voice adds "जी" itself). */
+const nameOf = (n) => (n ? String(n).trim().replace(/\s+(ji|जी)$/i, '') : null);
+/** Address string for read-back, without PIN code / state ("…Haryana, 122022" made callers think it was wrong). */
+const shortAddr = (a) => (a ? shortPlace({ line1: a }) || String(a) : a);
 const mask = (m) => (m ? `${m.slice(0, 2)}XXXXXX${m.slice(-2)}` : '-');
 
 /* ------------------------------------------------------------------ *
@@ -139,7 +171,7 @@ async function answerCustomerRing(cu, phone, ringId) {
   const init = await initiationFor(phone, { purpose: r.purpose });
   const upd = await customerUpdate(r.caseId, r.purpose);
   if (!upd) throw new HttpError(409, 'call_over', 'This call has ended. Your update is in the chat.');
-  const vars = { ...init.dynamic_variables, call_purpose: r.purpose, first_message: upd.first, language: upd.lang, channel: 'web' };
+  const vars = { ...init.dynamic_variables, call_purpose: r.purpose, first_message: upd.first, language: upd.lang, channel: 'web', case_facts: upd.facts };
   vars.session_key = signSession({ k: 'c', phone, cid: Number(cu.id), cs: r.caseId });
   const token = await conversationToken(V().agentId, `customer-${cu.id}`);
   log.info(`[voice] customer answered ${r.purpose} call · case ${r.caseId}`);
@@ -164,40 +196,77 @@ async function customerUpdate(caseId, purpose) {
   const first = c.whatsapp && c.whatsapp !== c.customer_row?.mobile ? String(caller?.first_name || '').trim().split(/\s+/)[0] : String(c.customer_row?.first_name || '').trim().split(/\s+/)[0];
   const left = c.promised_by ? Math.max(1, Math.round((new Date(c.promised_by).getTime() - Date.now()) / 60000)) : c.promised_eta_min;
   const org = c.vendor_row?.org || null;
-  const hi = `${g.hi}${first ? ` ${first} जी` : ''}, मैं ${persona}, Across Assist से।`;
-  const en = `${g.en}${first ? ` ${first}` : ''}, this is ${persona} from Across Assist.`;
-  const driver = c.driver?.name || null;
+  // A second call on the same case doesn't introduce itself all over again.
+  const again = !!(await db.one(`SELECT 1 AS x FROM voice_rings WHERE case_id = $1 AND audience = 'customer' AND status = 'answered' AND purpose <> $2 LIMIT 1`, [caseId, purpose]));
+  const hi = again ? `${first ? `${first} जी, ` : ''}${persona} फिर से, Across Assist से।` : `${g.hi}${first ? ` ${first} जी` : ''}, मैं ${persona}, Across Assist से।`;
+  const en = again ? `${first ? `${first}, ` : ''}it's ${persona} again from Across Assist.` : `${g.en}${first ? ` ${first}` : ''}, this is ${persona} from Across Assist.`;
+  const driver = nameOf(c.driver?.name);
   const plate = c.tow_vehicle?.plate ? plateEn(c.tow_vehicle.plate) : null;
+  const vtype = fleetLabel(c.tow_vehicle?.vtype);
   const drop = [c.drop_loc?.label, c.drop_loc?.line1].filter(Boolean)[0] || null;
-  const who = { hi: driver ? `${org ? `${org} के ` : ''}${driver}` : org || 'हमारे पार्टनर', en: driver ? `${driver}${org ? ` from ${org}` : ''}` : org || 'Our partner' };
-  const more = { hi: 'कुछ पूछना हो तो बताइए।', en: 'Is there anything you\'d like to ask?' };
+  const who = { hi: driver || org || 'हमारे partner', en: driver || org || 'Our partner' };
   const byPurpose = {
     on_the_way: {
-      hi: `${hi} ${who.hi} आपकी तरफ़ निकल चुके हैं${plate ? `, गाड़ी नंबर ${plate}` : ''}। वो लगभग ${left} मिनट में पहुँच जाएँगे। ${more.hi}`,
-      en: `${en} ${who.en} is on the way to you${plate ? ` in vehicle ${plate}` : ''} and should reach in about ${left} minutes. ${more.en}`,
+      hi: `${hi} ${who.hi} आपकी तरफ़ निकल चुके हैं${plate ? ` — ${vtype ? `${vtype}, ` : ''}गाड़ी नंबर ${plate}` : ''}। लगभग ${left} मिनट में पहुँच जाएँगे।`,
+      en: `${en} ${who.en} has set off towards you${plate ? ` — ${vtype ? `${vtype}, ` : ''}vehicle number ${plate}` : ''}. They should reach in about ${left} minutes.`,
     },
     arrival_confirm: {
-      hi: `${hi} ${who.hi} ने बताया है कि वो आपकी लोकेशन पर पहुँच गए हैं। क्या वो आपसे मिल गए हैं?`,
-      en: `${en} ${who.en} has marked that they've reached your location. Have they met you?`,
+      hi: `${hi} ${who.hi} ने बताया है कि वो आपकी location पर पहुँच गए हैं। आपकी उनसे मुलाक़ात हो गई?`,
+      en: `${en} ${who.en} says they've reached your location. Have you met them?`,
     },
     drop_reached: {
-      hi: `${hi} आपकी गाड़ी ${drop ? `${drop} ` : 'workshop '}पहुँच गई है${driver ? ` — ${driver} ने वहाँ छोड़ दी है` : ''}। ${more.hi}`,
-      en: `${en} Your vehicle has reached ${drop || 'the workshop'}${driver ? ` — ${driver} has dropped it there` : ''}. ${more.en}`,
+      hi: `${hi} आपकी गाड़ी ${drop || 'workshop'} पहुँच गई है${driver ? `, ${driver} ने वहाँ छोड़ दी है` : ''}। आगे का काम वहाँ की team देखेगी।`,
+      en: `${en} Your vehicle has reached ${drop || 'the workshop'}${driver ? ` — ${driver} has dropped it there` : ''}. The workshop team takes it from here.`,
     },
-    closure_confirm: {
-      hi: `${hi} ${who.hi} ने बताया है कि काम पूरा हो गया है। क्या आपकी गाड़ी अब ठीक है?`,
-      en: `${en} ${who.en} has marked the job as done. Is your vehicle working fine now?`,
-    },
+    // Towing ends at the workshop, so "is your vehicle fine now?" makes no sense there — ask for the rating instead.
+    closure_confirm: c.tow
+      ? {
+        hi: `${hi} आपका towing का काम पूरा हो गया है। बस एक छोटा सा सवाल — एक से पाँच में आप हमारी service को कितनी rating देंगे?`,
+        en: `${en} Your towing job is complete. Just one quick question — from one to five, how would you rate our service?`,
+      }
+      : {
+        hi: `${hi} ${who.hi} ने बताया है कि काम हो गया है। गाड़ी अब ठीक चल रही है?`,
+        en: `${en} ${who.en} has marked the job as done. Is your vehicle running fine now?`,
+      },
   };
-  if (byPurpose[purpose]) return { first: digitsEn(byPurpose[purpose][lang]), lang, etaMin: left, partner: org };
+  const facts = caseFacts(c);
+  if (byPurpose[purpose]) return { first: digitsEn(byPurpose[purpose][lang]), lang, etaMin: left, partner: org, facts };
   const text = purpose === 'eta_revised'
     ? (lang === 'hi'
-      ? `${hi} ${org || 'हमारे पार्टनर'} को पहुँचने में थोड़ी देर हो रही है, इसके लिए माफ़ी चाहती हूँ। मैंने अभी उनसे बात की है — अब वो लगभग ${left} मिनट में पहुँच जाएँगे। कुछ पूछना हो तो बताइए।`
-      : `${en} ${org || 'Our partner'} is running a little late, and I'm sorry about that. I've just spoken to them — they'll reach you in about ${left} minutes. Is there anything you'd like to ask?`)
+      ? `${hi} माफ़ कीजिए, partner को पहुँचने में थोड़ी देर हो रही है। मैंने अभी उनसे बात की है — अब वो लगभग ${left} मिनट में पहुँच जाएँगे।`
+      : `${en} I'm sorry, the partner is running a little late. I've just spoken to them — they'll reach you in about ${left} minutes.`)
     : (lang === 'hi'
-      ? `${hi} आपकी request के लिए ${org || 'हमारे पार्टनर'} कन्फ़र्म हो गए हैं, और लगभग ${left} मिनट में आपके पास पहुँच जाएँगे। ट्रैकिंग लिंक चैट में भेज दिया है। कुछ पूछना हो तो बताइए।`
-      : `${en} ${org || 'Our partner'} has confirmed your request and will reach you in about ${left} minutes. The tracking link is in your chat. Is there anything you'd like to ask?`);
-  return { first: digitsEn(text), lang, etaMin: left, partner: org };
+      ? `${hi} आपके लिए partner confirm हो गए हैं — ${org || 'हमारे partner'} की team लगभग ${left} मिनट में पहुँच जाएगी। Tracking link chat में है।`
+      : `${en} A partner has confirmed your request — ${org || 'our partner'} will reach you in about ${left} minutes. The tracking link is in your chat.`);
+  return { first: digitsEn(text), lang, etaMin: left, partner: org, facts };
+}
+
+/**
+ * The ONLY facts the customer agent may use on a status call. Anything not here is unknown to it: it must say the
+ * detail is in the app / chat, never guess (a "crane" or a vehicle number it made up is exactly what this prevents).
+ */
+function caseFacts(c) {
+  const v = c.vehicle_row || {};
+  const svc = SERVICES[c.service] || {};
+  const drop = c.tow && c.drop_loc ? [c.drop_loc.label, c.drop_loc.line1].filter(Boolean)[0] : null;
+  const left = c.promised_by ? Math.round((new Date(c.promised_by).getTime() - Date.now()) / 60000) : null;
+  const lines = [
+    `Request: ${c.id} (say as "number ending ${digitsEn(String(c.id).slice(-4))}") · service: ${svc.t || c.service} · status now: ${c.status}`,
+    `Customer's vehicle: ${[v.color, v.make, v.model].filter(Boolean).join(' ')}${v.reg ? `, registration ${plateEn(v.reg)}` : ''}`,
+    c.incident ? `Pickup / breakdown location: ${shortPlace(c.incident) || 'pinned on the map'}` : null,
+    drop ? `Drop location (towing to): ${digitsEn(drop)}` : null,
+    c.vendor_row ? `Partner company: ${c.vendor_row.org}` : 'Partner: not confirmed yet',
+    c.driver?.name ? `Driver: ${nameOf(c.driver.name)} (the driver's phone number is in the app — never read it out)` : c.vendor_row ? 'Driver: not entered yet' : null,
+    c.tow_vehicle?.vtype || c.tow_vehicle?.plate
+      ? `Partner's vehicle: ${fleetLabel(c.tow_vehicle?.vtype) || 'type not entered'}${c.tow_vehicle?.plate ? `, number ${plateEn(c.tow_vehicle.plate)}` : ', number not entered'}`
+      : c.vendor_row ? "Partner's vehicle: not entered yet" : null,
+    (() => {
+      const m = String(c.remarks || '').match(/Arrival check: running late — ([^·\n]+)/g);
+      return m ? `Reason the partner gave for the delay: ${m[m.length - 1].replace('Arrival check: running late — ', '').trim()} (if they ask why, say this — nothing else)` : (c.vendor_eta_checks ? 'Reason for the delay: not given (do not guess one)' : null);
+    })(),
+    left != null && ['assigned', 'dispatched', 'enroute'].includes(c.status) ? (left > 0 ? `Arrival: about ${enNum(left)} minutes from now` : 'Arrival: the promised time has passed — apologise, a colleague is checking') : null,
+  ].filter(Boolean);
+  return lines.join('\n');
 }
 
 /* Everything the partner may ask about, in one place for the agent. The customer's number is NOT included —
@@ -214,12 +283,13 @@ function offerBrief(a) {
     answers.length ? `Customer's answers: ${answers.join('; ')}` : null,
     it.emergency || a.safety ? 'SAFETY: the customer said they are NOT at a safe place — priority case.' : null,
     `Vehicle: ${[a.color, a.make, a.model, a.year ? `(${a.year})` : null].filter(Boolean).join(' ')} · ${a.vtype || ''}${a.fuel ? ` · ${a.fuel}` : ''} · registration ${a.reg}`,
-    `Breakdown location: ${placeOf(a.incident) || 'pinned on the map in the app'} · about ${a.distance_km ?? '?'} km from the partner`,
-    a.tow && a.drop_loc ? `Drop (tow to): ${[a.drop_loc.label, a.drop_loc.line1, a.drop_loc.line2].filter(Boolean).join(', ')}${a.drop_km != null ? ` · about ${a.drop_km} km after pickup` : ''}` : null,
+    `Breakdown location: ${shortPlace(a.incident) || 'pinned on the map in the app'} · ${kmEn(a.distance_km) ? `${kmEn(a.distance_km)} from the partner` : 'distance not known'}`,
+    a.tow && a.drop_loc ? `Drop (tow to): ${[a.drop_loc.label, a.drop_loc.line1].filter(Boolean).join(', ')}${kmEn(a.drop_km) ? ` · ${kmEn(a.drop_km)} after pickup` : ''}` : null,
+    `Vehicle the partner should send: ${fleetTypesFor({ tow: a.tow, kind: /2|bike|two/i.test(String(a.vtype)) ? 'bike' : 'car' }).map(fleetLabel).join(' or ')}`,
     a.remarks ? `Remarks: ${String(a.remarks).slice(0, 400)}` : null,
     `Customer: ${a.first_name || 'customer'}${a.language ? ` · prefers ${a.language === 'hi' ? 'Hindi' : 'English'}` : ''} (mobile number is shown in the app after accepting)`,
     a.vendor_eta_min ? `Partner's ETA given on acceptance: ${a.vendor_eta_min} minutes (customer was told ${a.promised_eta_min ?? a.vendor_eta_min} minutes).` : null,
-    `Payout for this job: ₹${a.payout ?? '—'} · ${a.paid ? 'paid by the customer' : 'covered by the customer\'s plan'}`,
+    `Payout for this job: ${a.payout != null ? `${amountEn(a.payout)} rupees` : 'not set'} · ${a.paid ? 'paid by the customer' : 'covered by the customer\'s plan'}`,
     `Request ${a.case_id || ''} created at ${new Date(a.created_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}`,
   ].filter(Boolean);
   return { problem: String(problem).slice(0, 300), details: lines.join('\n') };
@@ -251,12 +321,35 @@ async function etaCheckVars(caseId, vendorId, { channel = 'web' } = {}) {
     call_purpose: 'eta_check', persona_name: persona, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
     service, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''), accept_window_secs: '', channel,
     problem: brief.problem, case_details: brief.details, eta_info: etaInfo,
-    first_message: digitsEn(`Namaste, Across Assist se ${persona} bol rahi hoon — ${a.make} ${a.model} ke ${service} case ke baare mein. Aapne ${a.vendor_eta_min ?? 'kuch'} minute bataye the, wo time ho gaya hai. Kya aap customer ke paas pahunch gaye hain?`),
+    first_message: digitsEn(`Namaste, ${persona} bol rahi hoon Across Assist se — ${a.make} ${a.model} ke ${(SERVICES[ISSUES[a.issue]?.svc]?.short || 'roadside').toLowerCase()} case ke liye. Aapne ${a.vendor_eta_min ?? 'kuch'} minute bataye the, wo time ho gaya hai. Pahunch gaye kya?`),
     session_key: channel === 'web' ? signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), cs: caseId }) : '',
   };
 }
 
-const offerFirstMessage = (service, area) => digitsEn(`Namaste, Across Assist se ${V().personaName} bol rahi hoon. Aapke liye ek naya case hai — ${service}${area ? `, ${area} ke paas` : ''}. Kya aap le sakte hain?`);
+/**
+ * The offer, complete in the first breath: what job, which vehicle and what's wrong, where, how far, drop, payout.
+ * Built only from the CRM row — nothing for the agent to fill in.
+ */
+function offerFirstMessage(a) {
+  const issue = ISSUES[a.issue] || {};
+  const svc = SERVICES[issue.svc] || SERVICES[a.service] || {};
+  const kind = (svc.short || issue.t || 'roadside').toLowerCase();
+  const veh = [a.color, a.make, a.model].filter(Boolean).join(' ');
+  const raw = String(a.intake?.summary || a.description || issue.sub || '').trim().replace(/[.\s]+$/, '');
+  const problem = raw ? raw.charAt(0).toLowerCase() + raw.slice(1, 110) : '';
+  const unsafe = a.intake?.emergency || a.safety;
+  const drop = a.tow && a.drop_loc ? [a.drop_loc.label, a.drop_loc.line1].filter(Boolean)[0] : null;
+  const parts = [
+    `Namaste, Across Assist se ${V().personaName} bol rahi hoon. Aapke liye ek naya ${kind} case hai.`,
+    unsafe ? 'Customer safe jagah par nahi hain, ye priority case hai.' : null,
+    veh ? `${veh}${problem ? ` — ${problem}` : ''}.` : problem ? `Problem: ${problem}.` : null,
+    `Pickup ${shortPlace(a.incident) || 'map par pinned location'}${kmEn(a.distance_km) ? `, aapse ${kmEn(a.distance_km)}` : ''}.`,
+    drop ? `Drop ${drop}${kmEn(a.drop_km) ? `, pickup se ${kmEn(a.drop_km)}` : ''}.` : null,
+    a.payout != null ? `Payout ${amountEn(a.payout)} rupees.` : null,
+    'Kya aap ye case le sakte hain?',
+  ].filter(Boolean);
+  return digitsEn(parts.join(' '));
+}
 
 /** Partner taps "Answer by voice" on an open offer, or answers an arrival-check ring, in the Vendor App. */
 export async function startVendorWebCall(vendorId, caseId, { ringId = null } = {}) {
@@ -287,8 +380,8 @@ export async function startVendorWebCall(vendorId, caseId, { ringId = null } = {
   const vars = {
     call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
     service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''),
-    accept_window_secs: String(secs), channel: 'web',
-    problem: brief.problem, case_details: brief.details, eta_info: '', first_message: offerFirstMessage(ISSUES[a.issue]?.t || a.issue, placeOf(a.incident)),
+    accept_window_secs: config.engine.acceptTimer ? String(secs) : '', channel: 'web',
+    problem: brief.problem, case_details: brief.details, eta_info: '', first_message: offerFirstMessage(a),
     session_key: signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), aid: Number(a.id) }),
   };
   const token = await conversationToken(V().vendorAgentId, `vendor-${a.vendor_id}`);
@@ -303,7 +396,7 @@ export async function startVendorWebCall(vendorId, caseId, { ringId = null } = {
 export const DYNAMIC_VARIABLES = [
   'persona_name', 'greeting_en', 'greeting_hi', 'caller_known', 'customer_name', 'first_name', 'caller_last4',
   'vehicles', 'open_cases', 'open_case_id', 'open_case_state', 'repeat_caller', 'recent_contacts', 'pending_location', 'call_purpose',
-  'first_message', 'language', 'channel', 'session_key',
+  'first_message', 'language', 'channel', 'session_key', 'case_facts',
 ];
 
 function greetingIST() {
@@ -335,7 +428,11 @@ export async function initiationFor(phoneRaw, { purpose = 'inbound' } = {}) {
     if (ctx) {
       const open = ctx.openCases;
       vars.open_cases = open.map((c) => `${c.caseId}: ${c.service} for ${c.vehicle.makeModel} ${c.vehicle.registration} — ${c.stateLabel.en}${c.partner ? `, partner ${c.partner.name}${c.partner.driver ? ` (driver ${c.partner.driver})` : ''}` : ''}${c.etaMinutes != null ? `, ETA ~${c.etaMinutes} min` : ''}${c.owner === 'human' ? ', handled by a senior colleague' : ''}`).join(' | ');
-      if (open.length === 1) Object.assign(vars, { open_case_id: open[0].caseId, open_case_state: open[0].state });
+      if (open.length === 1) {
+        Object.assign(vars, { open_case_id: open[0].caseId, open_case_state: open[0].state });
+        const oc = await loadCase(open[0].caseId).catch(() => null);
+        if (oc) vars.case_facts = caseFacts(oc);
+      }
       vars.repeat_caller = open.length || ctx.recentlyClosed.length ? 'yes' : 'no';
       vars.recent_contacts = ctx.recentInteractions.map((i) => `${i.channel} ${new Date(i.at).toISOString().slice(11, 16)}Z${i.dropped ? ' (dropped)' : ''}${i.summary ? `: ${i.summary.slice(0, 120)}` : ''}`).join(' | ');
       vars.pending_location = ctx.pendingLocation ? `${ctx.pendingLocation.status}${ctx.pendingLocation.address ? `: ${ctx.pendingLocation.address}` : ''}` : '';
@@ -490,14 +587,14 @@ const TOOLS = {
     if (!token) return { status: 'none', say_hint: 'No link was sent yet.' };
     const lr = await journey.getLocationRequest(token);
     if (!lr) return { status: 'none' };
-    return { status: lr.status, token, address: lr.address, say_hint: lr.status === 'received' ? `Read it back naturally: "I can see you're at ${lr.address} — is that right?" Then call confirm_location.` : 'Not received yet — keep the conversation going and check again in a few seconds; after ~60 s offer to take a landmark instead.' };
+    return { status: lr.status, token, address: shortAddr(lr.address), say_hint: lr.status === 'received' ? `Read it back in the caller's language, naturally: "${shortAddr(lr.address)}" — then ask if that's right, and call confirm_location. Never read a PIN code.` : 'Not received yet — keep the conversation going and check again in a few seconds; after ~60 s offer to take a landmark instead.' };
   },
 
   async confirm_location(p) {
     const token = p.token || callState(p.conversation_id).locationToken;
     if (!token) return { ok: false, say_hint: 'Use locate_landmark instead.' };
     const r = await journey.confirmLocation(token, { landmark: p.correct === false ? p.landmark || null : null });
-    return { ok: true, token, address: r.address, say_hint: p.correct === false ? `Read the corrected place back: ${r.address}.` : 'Location confirmed.' };
+    return { ok: true, token, address: shortAddr(r.address), say_hint: p.correct === false ? `Read the corrected place back: ${shortAddr(r.address)}.` : 'Location confirmed.' };
   },
 
   async locate_landmark(p) {
@@ -506,7 +603,7 @@ const TOOLS = {
     try {
       const c = await journey.confirmLocation(r.token, { landmark: String(p.landmark || '') });
       callState(p.conversation_id).locationToken = r.token;
-      return { found: true, token: r.token, address: c.address, say_hint: `Read back: "${c.address}" and ask if that's right. If not, ask for a better landmark and call again.` };
+      return { found: true, token: r.token, address: shortAddr(c.address), say_hint: `Read back: "${shortAddr(c.address)}" and ask if that's right (never read a PIN code). If not, ask for a better landmark and call again.` };
     } catch {
       return { found: false, say_hint: 'Could not find that place — ask for the road name, a big landmark, petrol pump or the nearest town.' };
     }
@@ -578,7 +675,9 @@ const TOOLS = {
     if (!c) return { found: false };
     const s = journey.caseState(c);
     if (['enroute', 'dispatched', 'assigned'].includes(c.status)) journey.pushToCustomer(id, 'TRACKING_LINK', { trackingUrl: s.trackingUrl }, { evenIfHuman: true }).catch(() => {});
-    return { found: true, case_id: id, state: s.stateLabel.en, partner: s.partner, eta_minutes: s.etaMinutes, breaches: s.breachCount, owner: s.owner, say_hint: c.status === 'searching' ? 'The nearest partner is being confirmed. Do not give a time: say you will call back with the partner\'s arrival time as soon as they confirm.' : s.breachCount ? 'Apologise for the delay first (L-A-S-T), then the fact and the new ETA.' : 'Give the live status and ETA; mention you re-sent the tracking link in the chat.' };
+    const hint = c.status === 'searching' ? 'The nearest partner is being confirmed. Do not give a time: say you will call back with the partner\'s arrival time as soon as they confirm.' : s.breachCount ? 'Apologise for the delay first (L-A-S-T), then the fact and the new ETA.' : 'Give the live status and ETA; mention you re-sent the tracking link in the chat.';
+    return { found: true, case_id: id, state: s.stateLabel.en, partner: s.partner ? { name: s.partner.name, driver: s.partner.driver } : null, eta_minutes: s.etaMinutes, breaches: s.breachCount, owner: s.owner,
+      facts: caseFacts(c), say_hint: `${hint} Use only what is in "facts" — anything else (vehicle type, numbers, names, times) is not known: say it is in the app.` };
   },
 
   async update_case(p) {
@@ -629,8 +728,11 @@ const TOOLS = {
     if (!id) return { ok: false, say_hint: 'Ask which request this is about.' };
     const yes = p.arrived === true || String(p.arrived).toLowerCase() === 'true';
     await journey.confirmArrival(id, yes);
+    const k = yes ? await loadCase(id) : null;
+    const who = [k?.driver?.name, k?.tow_vehicle?.plate ? `vehicle number ${plateEn(k.tow_vehicle.plate)}` : null].filter(Boolean).join(', ');
     return yes
-      ? { ok: true, say_hint: 'Recorded. In one line: ask them to match the partner\'s name and vehicle number before handing over the vehicle. Then close and end the call.' }
+      ? { ok: true, driver: k?.driver?.name || null, partner_vehicle_number: k?.tow_vehicle?.plate ? plateEn(k.tow_vehicle.plate) : null,
+        say_hint: who ? `Recorded. In one line: before handing over the vehicle, ask them to match the details in the app (${who}) — use exactly these, nothing else. Then close and end the call.` : 'Recorded. In one line: ask them to match the driver and vehicle details shown in the app before handing over the vehicle (you do not have them — do not say any name or number). Then close and end the call.' }
       : { ok: true, escalated: true, say_hint: 'Apologise once. Say the partner is being asked to call them right now and a senior colleague is checking — updates in the chat. If they are unsafe, give the safety line first. Then end the call.' };
   },
 
@@ -644,10 +746,11 @@ const TOOLS = {
     if (rating >= 1 && rating <= 5) {
       const owner = await db.one('SELECT customer_id FROM cases WHERE id = $1', [id]);
       await cases.rateCase(id, owner.customer_id, rating).catch((e) => log.warn(`[voice] rating ${id}: ${e.message}`));
-      await journey.recordCsat(id, { rating }); // low score → follow-up task
+      await journey.recordCsat(id, { rating, comment: p.feedback ? String(p.feedback).slice(0, 500) : null }); // low score → follow-up task
     }
     if (!yes) return { ok: true, escalated: true, say_hint: 'Apologise once. Say a senior colleague has the details and will contact them shortly in the chat. Then end the call.' };
-    return { ok: true, rated: rating >= 1 && rating <= 5, say_hint: rating >= 1 && rating <= 5 ? 'Thank them for the rating in one line, close calmly ("Aap safe rahiye."), end the call.' : 'Ask once for a rating from 1 to 5, then call confirm_service again with resolved=true and the rating. If they skip it, close calmly and end the call.' };
+    const low = rating >= 1 && rating <= 3;
+    return { ok: true, rated: rating >= 1 && rating <= 5, low, say_hint: low && !p.feedback ? 'Low rating. Ask once, warmly and briefly, what we could have done better ("Kya kami rahi, ek line mein bata denge?"). Then call confirm_service again with resolved=true, the same rating and their words as feedback. If they don\'t want to say, thank them and close.' : low ? 'Thank them for being honest in one line, say a senior colleague will look into it, then close and end the call.' : rating >= 1 && rating <= 5 ? 'Thank them in a few words and close ("Shukriya, dhyan rakhiye."), then end the call.' : 'Ask once for a rating from 1 to 5, then call confirm_service again with resolved=true and the rating. If they skip it, close calmly and end the call.' };
   },
 
   /** Vendor acceptance call (vendor agent). */
@@ -659,7 +762,7 @@ const TOOLS = {
       const eta = Number(p.eta_minutes);
       if (!Number.isFinite(eta) || eta <= 0) return { ok: false, need: 'eta_minutes', say_hint: 'Not recorded yet. Ask how many minutes they need to reach the customer, then call vendor_decision again with eta_minutes.' };
       await cases.acceptCase(a.vendor_id, a.case_id, { etaMin: eta, actor: 'bot:voice' });
-      return { ok: true, accepted: true, eta_minutes: Math.round(eta), say_hint: `Recorded as ACCEPTED with ${Math.round(eta)} minutes. In one or two short sentences: thank them, tell them to enter the driver and vehicle in the Vendor App and dispatch now (the customer's number is visible there now). Then say goodbye and immediately call end_call.` };
+      return { ok: true, accepted: true, eta_minutes: Math.round(eta), say_hint: `Recorded as ACCEPTED with ${Math.round(eta)} minutes. In one short sentence: thank them and ask them to enter the driver and vehicle in the Vendor App and dispatch within ${Math.round(config.engine.dispatchMs / 60000)} minutes (the customer's number is visible there now). Then immediately call end_call.` };
     }
     await cases.rejectCase(a.vendor_id, a.case_id, String(p.reason || 'Declined on call').slice(0, 200));
     return { ok: true, accepted: false, say_hint: 'Recorded as DECLINED. Thank them in one short sentence, say goodbye, then immediately call end_call.' };
@@ -837,20 +940,20 @@ export function wireVoice() {
   wired = true;
   on('vendor.offered', async (e) => {
     if (!V().vendorAgentId || !V().apiKey || !V().phoneNumberId || !e.caseId) return;
-    const a = await db.one(
-      `SELECT a.id, a.distance_km, a.accept_deadline, vd.mobile, vd.org, c.issue, c.incident, v.make, v.model
-         FROM assignments a JOIN vendors vd ON vd.id = a.vendor_id JOIN cases c ON c.id = a.case_id JOIN vehicles v ON v.id = c.vehicle_id
-        WHERE a.case_id = $1 AND a.status = 'offered' ORDER BY a.id DESC LIMIT 1`,
-      [e.caseId],
-    );
+    const off = await db.one(`SELECT vendor_id FROM assignments WHERE case_id = $1 AND status = 'offered' ORDER BY id DESC LIMIT 1`, [e.caseId]);
+    const a = off && (await db.one(VENDOR_CASE_SQL(`a.status = 'offered'`), [e.caseId, String(off.vendor_id)]));
     if (!a || !isIndianMobile(normalizeMobile(a.mobile))) return;
+    a.case_id = e.caseId;
     const secs = Math.max(0, Math.round((new Date(a.accept_deadline).getTime() - Date.now()) / 1000));
+    const brief = offerBrief(a);
+    const first = offerFirstMessage(a);
     await outboundCall({
-      agentId: V().vendorAgentId, to: a.mobile,
+      agentId: V().vendorAgentId, to: a.mobile, firstMessage: first,
       dynamicVariables: {
         call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: e.caseId, assignment_id: String(a.id),
-        service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: a.incident?.line1 || '', distance_km: String(a.distance_km ?? ''), accept_window_secs: String(secs), channel: 'phone', session_key: '', problem: '', case_details: '',
-        eta_info: '', first_message: offerFirstMessage(ISSUES[a.issue]?.t || a.issue, a.incident?.line1 || ''),
+        service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''),
+        accept_window_secs: config.engine.acceptTimer ? String(secs) : '', channel: 'phone', session_key: '', problem: brief.problem, case_details: brief.details,
+        eta_info: '', first_message: first,
       },
     }).catch((err) => log.warn(`[voice] vendor offer call failed: ${err.message}`));
   });
@@ -897,7 +1000,7 @@ export async function callCustomer(caseId, purpose, { once = false } = {}) {
     await db.query(`INSERT INTO voice_rings (case_id, audience, recipient, purpose, status, expires_at) VALUES ($1, 'customer', $2, $3, 'answered', now())`, [caseId, String(c.ring_to), purpose]);
     const phone = normalizeMobile(c.mobile);
     const init = await initiationFor(phone, { purpose });
-    return outboundCall({ agentId: V().agentId, to: phone, dynamicVariables: { ...init.dynamic_variables, call_purpose: purpose, first_message: upd.first, language: upd.lang }, firstMessage: upd.first });
+    return outboundCall({ agentId: V().agentId, to: phone, dynamicVariables: { ...init.dynamic_variables, call_purpose: purpose, first_message: upd.first, language: upd.lang, case_facts: upd.facts }, firstMessage: upd.first });
   }
   if (!webCallsReady('customer')) return null;
   return rings.ring({ caseId, audience: 'customer', recipient: c.ring_to, purpose, once, data: { etaMin: upd.etaMin, partner: upd.partner } });

@@ -85,11 +85,11 @@ export async function offerInTx(tx, ob, c, vehicle, cand, { source = 'engine', a
   const svc = SERVICES[c.service];
   await ob.event(tx, {
     caseId: c.id, vendorId: v.id, type: 'case.offered', actor,
-    detail: `${source === 'crm' ? 'CRM' : 'bot'} → ${v.id} (${v.org}) · ${cand.distanceKm} km by ${cand.source === 'osrm' ? 'road' : 'estimate'}${cand.etaMin ? ` (~${cand.etaMin} min)` : ''} · accept window ${clock(config.engine.acceptMs)}`,
+    detail: `${source === 'crm' ? 'CRM' : 'bot'} → ${v.id} (${v.org}) · ${cand.distanceKm} km by ${cand.source === 'osrm' ? 'road' : 'estimate'}${cand.etaMin ? ` (~${cand.etaMin} min)` : ''} · ${config.engine.acceptTimer ? `accept window ${clock(config.engine.acceptMs)}` : 'no accept timer'}`,
   });
   await ob.notify(tx, {
     audience: 'vendor', recipient: v.id, caseId: c.id, kind: 'new', title: 'New case assigned',
-    body: `${svc.short} · ${vehicle.make} ${vehicle.model} · ${cand.distanceKm} km away. Accept within ${fmtWindow(config.engine.acceptMs)}.`,
+    body: `${svc.short} · ${vehicle.make} ${vehicle.model} · ${cand.distanceKm} km away. ${config.engine.acceptTimer ? `Accept within ${fmtWindow(config.engine.acceptMs)}.` : 'Please accept or reject.'}`,
   });
   ob.touchAssignment(a.id);
   ob.touchCase(c.id);
@@ -312,7 +312,7 @@ export function startEngine() {
   if (timer) return;
   timer = setInterval(sweep, config.engine.tickMs);
   timer.unref?.();
-  log.info(`dispatch engine started (tick ${config.engine.tickMs} ms, accept ${config.engine.acceptMs / 1000}s, dispatch ${config.engine.dispatchMs / 1000}s, ${config.engine.notMovingCheck ? `not-moving alarm ${config.engine.notMovingWarnMs / 1000}s / reassign ${config.engine.notMovingReassignMs / 1000}s` : 'not-moving check off'})`);
+  log.info(`dispatch engine started (tick ${config.engine.tickMs} ms, accept ${config.engine.acceptTimer ? `${config.engine.acceptMs / 1000}s` : 'no timer'}, dispatch ${config.engine.dispatchMs / 1000}s, ${config.engine.notMovingCheck ? `not-moving alarm ${config.engine.notMovingWarnMs / 1000}s / reassign ${config.engine.notMovingReassignMs / 1000}s` : 'not-moving check off'})`);
 }
 
 /** Stops the loop and waits for an in-flight sweep so the DB pool isn't closed underneath it. */

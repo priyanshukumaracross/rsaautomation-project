@@ -5,7 +5,7 @@ import { api } from '../lib/api.js';
 import { SND } from '../lib/sound.js';
 import { Ic, st, cx, Plate, Spin, StatusBadge, LangSwitch, openCase, cd, fT, fDT, fDur, startOfDay, DAY, mapsQ, useNow, logo } from '../ui/kit.jsx';
 import { toggleOnline, logout, forgotPw } from '../actions.jsx';
-import { acceptTotal, dispatchTotal, acceptWarn, dispatchWarn, win, slaCfg, awaitingMovement } from '../lib/sla.js';
+import { acceptTotal, acceptTimerOn, dispatchTotal, acceptWarn, dispatchWarn, win, slaCfg, awaitingMovement } from '../lib/sla.js';
 import { vDone, vPending, VcrfCards, Timeline, LocBlock, CustBlock, VehBlock } from './job.jsx';
 
 /* ================= LOGIN ================= */
@@ -139,7 +139,7 @@ export function Home() {
       <div className="sec"><div className="sec-title"><h2 className="h-m">Needs your action</h2>{act.length ? <span className="badge b-warn" data-nodot>{act.length} active</span> : null}</div>
         <div className="stack" style={st('--g:10px')}>
           {act.length ? act.map((c) => <ActCard key={c.assignmentId} c={c} />) : (
-            <div className={cx('idle', !s.online && 'off')}><div className="radar-dot"><Ic n={s.online ? 'bell' : 'ban'} c="l" /></div><b className="h-s">{s.online ? 'Waiting for new cases' : "You're offline"}</b><span className="sm muted">{s.online ? `Keep the app open. You'll hear a chime and get ${win(slaCfg().acceptMs)} to accept when a case is assigned.` : 'Go online to start receiving roadside cases.'}</span></div>
+            <div className={cx('idle', !s.online && 'off')}><div className="radar-dot"><Ic n={s.online ? 'bell' : 'ban'} c="l" /></div><b className="h-s">{s.online ? 'Waiting for new cases' : "You're offline"}</b><span className="sm muted">{s.online ? `Keep the app open. You'll hear a chime${acceptTimerOn() ? ` and get ${win(slaCfg().acceptMs)} to accept` : ''} when a case is assigned.` : 'Go online to start receiving roadside cases.'}</span></div>
           )}
         </div></div>
       <div className="sec"><div className="sec-title"><h2 className="h-m">Today's performance</h2></div>
@@ -176,8 +176,9 @@ function ActCard({ c }) {
   }
   if (c.status === 'offered') {
     const rem = c.acceptDeadline - Date.now();
-    const hot = rem <= acceptWarn(c);
-    return <button className={cx('act-card ofr', hot && 'hot')} onClick={go}><div className="row between"><span className="badge b-warn b-live">New case · respond now</span><span className={cx('cd-chip', hot && 'hot')}>{cd(rem)}</span></div>
+    const timed = acceptTimerOn();
+    const hot = timed && rem <= acceptWarn(c);
+    return <button className={cx('act-card ofr', hot && 'hot')} onClick={go}><div className="row between"><span className="badge b-warn b-live">New case · respond now</span>{timed && <span className={cx('cd-chip', hot && 'hot')}>{cd(rem)}</span>}</div>
       <div className="row"><span className="svc-ic o"><Ic n={svc.ic} /></span><div className="grow"><b className="h-s">{svc.t}</b><div className="sm muted">{c.vehicle.make} {c.vehicle.model} · {c.distKm} km away</div></div></div>
       <div className="row between"><span className="xs muted">{c.incident.l1}</span><span className="pill-btn" style={st('background:var(--go);color:#fff')}>Review & accept</span></div></button>;
   }
@@ -239,7 +240,7 @@ export function Cases() {
 function CaseCard({ c }) {
   const svc = SERVICES[c.svc];
   const t = c.times.completed || c.times.cancelled || c.assignedAt;
-  const timer = c.status === 'offered' ? <span className="cd-chip">{cd(c.acceptDeadline - Date.now())}</span> : c.status === 'accepted' ? <span className="cd-chip">{cd(c.dispatchDeadline - Date.now())}</span> : null;
+  const timer = c.status === 'offered' ? (acceptTimerOn() ? <span className="cd-chip">{cd(c.acceptDeadline - Date.now())}</span> : null) : c.status === 'accepted' ? <span className="cd-chip">{cd(c.dispatchDeadline - Date.now())}</span> : null;
   return (
     <button className="ccard" onClick={() => openCase(c.id)}>
       <div className="row between"><span className="idl">{c.id}</span>{timer || <StatusBadge c={c} />}</div>

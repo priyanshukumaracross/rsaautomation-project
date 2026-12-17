@@ -26,6 +26,7 @@ r.get('/me', async (req, res) => {
     status: v.status, depot: v.depot, services: v.services, caps: v.caps, fleetLoc: v.fleet_loc, online: v.online,
     base: { lat: v.base_lat, lng: v.base_lng }, last: v.last_lat != null ? { lat: v.last_lat, lng: v.last_lng } : null,
     sla: {
+      acceptTimer: config.engine.acceptTimer,
       acceptMs: config.engine.acceptMs,
       dispatchMs: config.engine.dispatchMs,
       notMovingCheck: config.engine.notMovingCheck,

@@ -615,32 +615,34 @@ export function caseState(c) {
 export function openingFor(first, s) {
   const n = { en: first ? `${first}, ` : '', hi: first ? `${first} जी, ` : '' };
   if (!s) return null;
-  const who = s.partner ? (s.partner.driver || s.partner.name) : null;
+  const who = s.partner ? String(s.partner.driver || s.partner.name).replace(/\s+(ji|जी)$/i, '') : null;
   const eta = s.etaMinutes;
+  const end = String(s.caseId || '').slice(-4); // "number ending 0082" — never the full id (it is read out badly)
+  const veh = s.vehicle?.makeModel || null;
   switch (s.state) {
     case 'searching':
       return {
-        en: `${n.en}your request ${s.caseId} is active. I'm confirming the nearest partner, and I'll call you with their arrival time as soon as they confirm. What else can I help with?`,
-        hi: `${n.hi}आपका केस ${s.caseId} चल रहा है। मैं नज़दीकी पार्टनर कन्फ़र्म कर रही हूँ — कन्फ़र्म होते ही आपको कॉल करके पहुँचने का समय बताऊँगी। और क्या मदद करूँ?`,
+        en: `${n.en}your request${end ? ` ending ${end}` : ''} is being worked on. As soon as a partner confirms, I'll call you with their arrival time. What can I help with?`,
+        hi: `${n.hi}आपकी request${end ? ` (number ending ${end})` : ''} पर काम चल रहा है। Partner confirm होते ही मैं आपको call करके time बता दूँगी। अभी क्या मदद करूँ?`,
       };
     case 'assigned':
     case 'dispatched':
     case 'enroute':
       return {
-        en: `${n.en}your request is active — ${who} ${eta != null ? `is about ${eta} minutes away` : 'is on the way'}. How else can I help?`,
-        hi: `${n.hi}आपका केस चल रहा है — ${who} ${eta != null ? `आपसे लगभग ${eta} मिनट दूर हैं` : 'रास्ते में हैं'}। बताइए, मैं और क्या मदद कर सकती हूँ?`,
+        en: `${n.en}${who} is on the way to you${eta != null ? `, about ${eta} minutes out` : ''}. What can I help with?`,
+        hi: `${n.hi}${who} आपकी तरफ़ आ रहे हैं${eta != null ? `, लगभग ${eta} मिनट में पहुँचेंगे` : ''}। बताइए, क्या मदद करूँ?`,
       };
     case 'reached':
     case 'todrop':
     case 'atdrop':
       return {
-        en: `${n.en}I can see ${who || 'our partner'} ${s.state === 'reached' ? 'has reached you' : s.state === 'todrop' ? 'is taking your vehicle to the workshop' : 'has dropped your vehicle at the workshop'}. How can I help?`,
-        hi: `${n.hi}मैं देख रही हूँ ${who || 'हमारे पार्टनर'} ${s.state === 'reached' ? 'आपके पास पहुँच गए हैं' : s.state === 'todrop' ? 'आपकी गाड़ी वर्कशॉप ले जा रहे हैं' : 'ने गाड़ी वर्कशॉप पर छोड़ दी है'}। बताइए, क्या मदद करूँ?`,
+        en: `${n.en}I can see ${who || 'our partner'} ${s.state === 'reached' ? 'is with you' : s.state === 'todrop' ? 'is taking your vehicle to the workshop' : 'has dropped your vehicle at the workshop'}. What can I help with?`,
+        hi: `${n.hi}मैं देख रही हूँ ${who || 'हमारे partner'} ${s.state === 'reached' ? 'आपके पास पहुँच गए हैं' : s.state === 'todrop' ? 'आपकी गाड़ी workshop ले जा रहे हैं' : 'ने गाड़ी workshop पर छोड़ दी है'}। बताइए, क्या मदद करूँ?`,
       };
     case 'completed':
       return {
-        en: `${n.en}your request ${s.caseId} was completed today. Is everything okay with the vehicle?`,
-        hi: `${n.hi}आपका केस ${s.caseId} आज पूरा हुआ था। क्या गाड़ी ठीक चल रही है?`,
+        en: `${n.en}your ${veh ? `${veh} ` : ''}request was completed today. All good, or do you need help with something new?`,
+        hi: `${n.hi}आज आपकी ${veh ? `${veh} वाली ` : ''}request पूरी हुई थी। सब ठीक है, या कोई नई मदद चाहिए?`,
       };
     default:
       return null;

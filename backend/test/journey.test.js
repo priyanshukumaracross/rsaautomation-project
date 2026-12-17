@@ -129,7 +129,8 @@ test('repeat-caller context: open case state + opening line in both languages', 
   const ctx = await journey.contextForPhone('+91 99999 99999');
   assert.equal(ctx.known, true);
   assert.equal(ctx.openCases[0].caseId, id);
-  assert.match(ctx.opening.en, new RegExp(`Ankit, your request ${id} is active`));
+  assert.match(ctx.opening.en, new RegExp(`Ankit, your request ending ${id.slice(-4)} is being worked on`));
+  assert.ok(!ctx.opening.en.includes(id) && !ctx.opening.hi.includes(id), 'never the full request id (it is read out as "SRNone…")');
   assert.match(ctx.opening.hi, /Ankit जी/);
   assert.ok(ctx.openCases[0].trackingUrl.includes('/t/'));
 });
@@ -255,7 +256,7 @@ test('vendor answers an offer by voice: window extended, session bound to the as
   const id = await newCase();
   await db.query(`UPDATE assignments SET status = 'revoked', ended_at = now() WHERE case_id = $1 AND status IN ('offered','accepted')`, [id]);
   const a = await db.one(
-    `INSERT INTO assignments (case_id, vendor_id, status, accept_deadline, distance_km, source) VALUES ($1, 'VND-1042', 'offered', now() + interval '10 seconds', 3.2, 'crm') RETURNING id`,
+    `INSERT INTO assignments (case_id, vendor_id, status, accept_deadline, distance_km, payout, source) VALUES ($1, 'VND-1042', 'offered', now() + interval '10 seconds', 3.2, 1460, 'crm') RETURNING id`,
     [id],
   );
   const v = config.voice;
@@ -267,10 +268,22 @@ test('vendor answers an offer by voice: window extended, session bound to the as
     const s = await voice.startVendorWebCall('VND-1042', id);
     assert.equal(s.conversationToken, 'tok');
     assert.ok(s.acceptDeadline - Date.now() > 80_000, 'accept window extended to ~90 s');
-    assert.ok(Number(s.dynamicVariables.accept_window_secs) >= 80);
+    // No acceptance countdown for now: the agent is not told about a decision window.
+    assert.equal(s.dynamicVariables.accept_window_secs, config.engine.acceptTimer ? s.dynamicVariables.accept_window_secs : '');
+    // The opening line carries the whole job — not just "Vehicle won't move".
+    const fm = s.dynamicVariables.first_message;
+    assert.match(fm, /naya .* case hai/);
+    assert.match(fm, /Pickup /);
+    assert.match(fm, /aapse three point two kilometre/);
+    assert.match(fm, /Payout one thousand four hundred sixty rupees/);
+    assert.doesNotMatch(fm, /Vehicle won't move/);
+    assert.doesNotMatch(fm, /\b\d/, 'numbers are spoken in English words');
     // The agent gets the whole job, not just the headline.
     const d = s.dynamicVariables.case_details;
     for (const part of ['Problem', 'Vehicle:', 'Breakdown location: Sohna Road', 'Payout']) assert.ok(d.includes(part), `brief has ${part}`);
+    assert.match(d, /Payout for this job: one thousand four hundred sixty rupees/, 'payout in English words, not "ek hazaar…"');
+    assert.match(d, /Vehicle the partner should send: /, '"kaun si gaadi bhejni hai?" has an answer');
+    assert.match(d, /three point two kilometre from the partner/);
     assert.ok(s.dynamicVariables.problem.length > 0);
     assert.ok(!/9999999999/.test(d), 'customer number is not shared before acceptance');
     assert.equal(voice.readSession(s.dynamicVariables.session_key).aid, a.id);
@@ -378,7 +391,8 @@ test('vendor-led ETA: partner ETA + 10 → customer call; ETA missed → partner
     const cr2 = await ringFor(id, 'customer', 'eta_revised');
     assert.ok(cr2, 'customer gets the revised ETA by call');
     const cs2 = await voice.startCustomerWebCall(customerId, { ringId: cr2.id });
-    assert.match(cs2.dynamicVariables.first_message, /(माफ़ी|sorry)/);
+    assert.match(cs2.dynamicVariables.first_message, /(माफ़ कीजिए|sorry)/);
+    assert.match(cs2.dynamicVariables.first_message, /(फिर से|again)/, 'a second call does not re-introduce itself');
     assert.match(cs2.dynamicVariables.first_message, /(seventeen|eighteen) (मिनट|minutes)/);
 
     // Second miss → a senior colleague (no more automatic calls).
@@ -396,7 +410,7 @@ test('vendor-led ETA: voice accept needs an ETA; "cannot come" on the arrival ch
   await withWebVoice(async () => {
     const { id, aid } = await offeredCase();
     const s = await voice.startVendorWebCall('VND-1042', id);
-    assert.ok(s.dynamicVariables.first_message.includes('naya case'));
+    assert.match(s.dynamicVariables.first_message, /naya .* case hai/);
     const noEta = await voice.runTool('vendor_decision', { session_key: s.dynamicVariables.session_key, conversation_id: 'conv_v2', accept: true });
     assert.equal(noEta.ok, false);
     assert.equal(noEta.need, 'eta_minutes');
@@ -441,6 +455,14 @@ test('status calls: call-booked cases ring once per status (on the way, arrived,
     const s1 = await voice.startCustomerWebCall(customerId, { ringId: otw.id });
     assert.match(s1.dynamicVariables.first_message, /Akash/);
     assert.match(s1.dynamicVariables.first_message, /H R two six A B one two three four/);
+    // Guardrail: the agent gets the real facts, so "which vehicle?" is answered from the CRM, never guessed.
+    const f1 = s1.dynamicVariables.case_facts;
+    assert.match(f1, /Driver: Akash/);
+    assert.match(f1, /Partner's vehicle: type not entered, number H R two six A B one two three four/);
+    assert.doesNotMatch(f1, /9000000009/, 'driver phone is never handed to the agent');
+    await db.query(`UPDATE cases SET tow_vehicle = '{"plate":"HR26AB1234","vtype":"4W FBT"}'::jsonb WHERE id = $1`, [id]);
+    const st = await voice.runTool('get_case_status', { session_key: s1.dynamicVariables.session_key, conversation_id: 'conv_otw', case_id: id });
+    assert.match(st.facts, /4-wheeler flatbed tow truck, number H R two six A B one two three four/);
 
     // A senior colleague took the case: the customer still gets the status calls.
     await db.query(`UPDATE cases SET status = 'reached', owner = 'human' WHERE id = $1`, [id]);
@@ -448,9 +470,11 @@ test('status calls: call-booked cases ring once per status (on the way, arrived,
     const arr = await ringFor(id, 'customer', 'arrival_confirm');
     assert.ok(arr, 'arrival confirmation call rings');
     const s2 = await voice.startCustomerWebCall(customerId, { ringId: arr.id });
-    assert.match(s2.dynamicVariables.first_message, /(मिल गए|met you)/);
+    assert.match(s2.dynamicVariables.first_message, /(मुलाक़ात हो गई|met them)/);
     const r = await voice.runTool('confirm_arrival', { session_key: s2.dynamicVariables.session_key, conversation_id: 'conv_arr', arrived: true });
     assert.equal(r.ok, true);
+    assert.equal(r.partner_vehicle_number, 'H R two six A B one two three four', 'hint carries the real number');
+    assert.match(r.say_hint, /Akash, vehicle number H R two six A B one two three four/);
     assert.equal((await db.one('SELECT arrival_confirmed FROM cases WHERE id = $1', [id])).arrival_confirmed, 'yes');
 
     await db.query(`UPDATE cases SET status = 'atdrop', drop_loc = '{"label":"Royal Enfield Service, Sector 14"}'::jsonb WHERE id = $1`, [id]);
@@ -519,4 +543,20 @@ test('booking for a vehicle on another policy: registration + policy mobile → 
     const ring = await ringFor(r.case_id, 'customer', 'status_update');
     assert.equal(String(ring?.recipient), String(customerId));
   });
+});
+
+test('no acceptance timer for now; dispatch window is 2 minutes', async () => {
+  assert.equal(config.engine.acceptTimer, false);
+  assert.equal(config.engine.dispatchMs, 120_000);
+  const id = await newCase();
+  const { tryAssign } = await import('../src/services/dispatchEngine.js');
+  await tryAssign(id);
+  const a = await db.one(`SELECT vendor_id, accept_deadline FROM assignments WHERE case_id = $1 AND status = 'offered' ORDER BY id DESC LIMIT 1`, [id]);
+  if (!a) return; // no partner nearby in this seed — nothing to check
+  assert.ok(new Date(a.accept_deadline).getTime() - Date.now() > 3600_000, 'offer does not expire on a short timer');
+  const n = await db.one(`SELECT body FROM notifications WHERE case_id = $1 AND audience = 'vendor' ORDER BY id DESC LIMIT 1`, [id]);
+  assert.doesNotMatch(n.body, /Accept within/);
+  await cases.acceptCase(a.vendor_id, id, { etaMin: 10 });
+  const d = await db.one(`SELECT EXTRACT(EPOCH FROM dispatch_deadline - accepted_at)::int AS s FROM assignments WHERE case_id = $1 AND status = 'accepted'`, [id]);
+  assert.ok(Math.abs(d.s - 120) <= 1, `dispatch window ${d.s}s`);
 });

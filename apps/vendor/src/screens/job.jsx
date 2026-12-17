@@ -1,5 +1,5 @@
 import { SERVICES, CANCEL, CAPS, SLA, nextCaseStatus, suggestVT, roadKm, etaMinutes } from '@rsa/shared';
-import { acceptTotal, dispatchTotal, acceptWarn, dispatchWarn, win, awaitingMovement } from '../lib/sla.js';
+import { acceptTotal, acceptTimerOn, dispatchTotal, acceptWarn, dispatchWarn, win, awaitingMovement } from '../lib/sla.js';
 import { useV, myCase, INPROG } from '../store.js';
 import { Ic, st, cx, Plate, Swipe, cd, fT, fDur, gmapsUrl, mapsQ, useNow } from '../ui/kit.jsx';
 import { VMap } from '../ui/VMap.jsx';
@@ -117,17 +117,17 @@ function VoiceOffer({ c }) {
 function JobOffer({ c }) {
   const go = useV((s) => s.go);
   const svc = SERVICES[c.svc];
+  const timed = acceptTimerOn();
   const rem = c.acceptDeadline - Date.now();
-  const warnMs = acceptWarn(c);
-  const hot = rem <= warnMs;
-  const frac = Math.min(1, Math.max(0, rem) / acceptTotal(c));
+  const hot = timed && rem <= acceptWarn(c);
+  const frac = timed ? Math.min(1, Math.max(0, rem) / acceptTotal(c)) : 1;
   return (
     <div className={cx('offer', hot && 'hot')}>
       <div className="top"><button className="icon-btn" aria-label="Back to home (timer keeps running)" onClick={() => go('home')}><Ic n="down" /></button><div className="grow" style={{ textAlign: 'center' }}><div className="eyebrow" style={{ color: '#FFB879' }}>New case assigned</div><div className="mono xs" style={st('color:#A9B3C4;margin-top:4px')}>{c.id}</div></div><span style={{ width: 44 }} /></div>
       {hot && <div className="alarm-band" role="alert"><Ic n="alert" /><span>{`Only ${Math.max(1, Math.ceil(rem / 1000))} seconds remaining! Please accept or reject this case immediately.`}</span></div>}
       <div className="ring-wrap"><div className={cx('cring', hot && 'hot')} role="timer" aria-label="Time left to accept">
         <svg viewBox="0 0 200 200"><circle cx="100" cy="100" r="88" fill="none" stroke="rgba(255,255,255,.12)" strokeWidth="12" /><circle cx="100" cy="100" r="88" fill="none" stroke={hot ? '#FF5A5F' : 'var(--orange)'} strokeWidth="12" strokeLinecap="round" strokeDasharray="553" strokeDashoffset={553 * (1 - frac)} /></svg>
-        <div className="c"><b>{cd(rem)}</b><span>to accept</span></div></div></div>
+        <div className="c">{timed ? <><b>{cd(rem)}</b><span>to accept</span></> : <><b>New</b><span>respond now</span></>}</div></div></div>
       <div className="svc">{svc.t}</div>
       <div className="meta"><span className="ochip"><Ic n="route" c="xs" /> {`${c.distKm} km · ~${etaMinutes(c.distKm)} min away`}</span>{c.tow && <span className="ochip"><Ic n="flag" c="xs" /> Drop +{c.dropKm} km</span>}{(c.channel === 'whatsapp' || c.channel === 'chat') && <span className="ochip"><Ic n="msg" c="xs" /> {c.channel === 'chat' ? 'Booked via AI chat' : 'Booked on WhatsApp'}</span>}</div>
       <div className="offer-body">

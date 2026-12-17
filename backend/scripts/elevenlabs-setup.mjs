@@ -94,7 +94,7 @@ const CUSTOMER_TOOLS = [
   }, ['trigger']),
   tool('flag_safety', 'Customer is not at a safe place: Priority: Safety, a colleague is alerted in parallel. Continue the call.', { case_id: str('Case id if any'), reason: str('What makes it unsafe') }),
   tool('confirm_arrival', 'Status call arrival_confirm: record whether the partner has actually met the customer.', { case_id: str('Case id ({{open_case_id}}) if known'), arrived: bool('true = the partner is with them') }, ['arrived'], { preSpeech: 'off' }),
-  tool('confirm_service', 'Status call closure_confirm: record whether the vehicle is fine now, and the 1–5 rating if they give one.', { case_id: str('Case id ({{open_case_id}}) if known'), resolved: bool('true = the vehicle is fine'), rating: num('1 to 5, if given') }, ['resolved'], { preSpeech: 'off' }),
+  tool('confirm_service', 'Status call closure_confirm: record whether the vehicle is fine now, and the 1–5 rating if they give one.', { case_id: str('Case id ({{open_case_id}}) if known'), resolved: bool('true = the vehicle is fine'), rating: num('1 to 5, if given'), feedback: str('For a rating of 3 or less: what they said could be better, in their words') }, ['resolved'], { preSpeech: 'off' }),
 ];
 const VENDOR_TOOLS = [
   { ...tool('vendor_decision', 'Record the partner\'s answer to the job offer. On accept, eta_minutes (the partner\'s own arrival time) is required.', { assignment_id: str('Assignment id ({{assignment_id}})'), accept: bool('Partner accepts'), eta_minutes: num('Minutes the partner says they need to reach the customer (required when accept is true)'), reason: str('Reason if declined') }, WEB ? ['accept'] : ['assignment_id', 'accept']) },
@@ -130,7 +130,9 @@ const agentBody = ({ name, prompt, firstMessage, toolIds, transfer, placeholders
       // Sample values so "Test AI agent" in the dashboard works without the app.
       dynamic_variables: { dynamic_variable_placeholders: placeholders },
     },
-    tts: { voice_id: env.ELEVENLABS_VOICE_ID || '<ELEVENLABS_VOICE_ID>' },
+    // expressive_mode off: it makes the LLM add audio tags ([happy], [sad], [slow], [fast]) on its own — emotion
+    // comes from the words, only where the prompt allows it.
+    tts: { voice_id: env.ELEVENLABS_VOICE_ID || '<ELEVENLABS_VOICE_ID>', expressive_mode: false },
     // Said only when the LLM is slow. Plain words, no "…" (the voice reads it as a hesitation sound).
     // Fewer cut-offs: wait a little longer before taking the turn, no speculative replies, and short acknowledgements
     // ("haan", "ji", "ठीक है") don't interrupt her mid-sentence. Background voices / speaker echo are ignored.
@@ -152,10 +154,11 @@ const CUSTOMER_PLACEHOLDERS = {
   repeat_caller: 'no', recent_contacts: '', pending_location: '', call_purpose: WEB ? 'web' : 'inbound',
   first_message: 'Good afternoon Test, this is Neha from Across Assist. Are you calling about your Maruti Swift, number ending 1234?',
   language: 'en', channel: WEB ? 'web' : 'phone', session_key: 'test',
+  case_facts: 'Partner company: Test Towing\nDriver: Ramesh\nPartner\'s vehicle: 4-wheeler flatbed tow truck, number H R two six A B one two three four',
 };
 const VENDOR_PLACEHOLDERS = {
   call_purpose: 'vendor_offer', persona_name: 'Neha', partner_name: 'Test Towing', eta_info: '',
-  first_message: 'Namaste, Across Assist se Neha bol rahi hoon. Aapke liye ek naya case hai — Flat tyre, Sohna Road, Gurugram ke paas. Kya aap le sakte hain?', case_id: 'C-TEST', assignment_id: '0', service: 'Flat tyre',
+  first_message: 'Namaste, Across Assist se Neha bol rahi hoon. Aapke liye ek naya flat tyre case hai. Red Maruti Swift — rear left tyre punctured, no working spare. Pickup Sohna Road, Gurugram, aapse four point two kilometre. Payout four hundred fifty rupees. Kya aap ye case le sakte hain?', case_id: 'C-TEST', assignment_id: '0', service: 'Flat tyre',
   vehicle: 'Maruti Swift', area: 'Sohna Road, Gurugram', distance_km: '4.2', accept_window_secs: '90', channel: WEB ? 'web' : 'phone', session_key: 'test',
   problem: 'Rear left tyre punctured, no working spare',
   case_details: "Service needed: Flat tyre support (on-the-spot help)\nProblem in the customer's words: Rear left tyre punctured, no working spare\nVehicle: White Maruti Swift (2021) · 4 Wheeler · Petrol · registration HR 26 AB 1234\nBreakdown location: Sohna Road, near Subhash Chowk, Gurugram · about 4.2 km from the partner\nCustomer: Test (mobile number is shown in the app after accepting)\nPayout for this job: ₹450 · covered by the customer's plan",
