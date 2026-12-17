@@ -4,8 +4,45 @@
  * never reaches the browser. The SDK is loaded only when a call starts.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { stopRinging } from '@rsa/shared/ringer';
 
-const MIC_ERR = 'Microphone access is needed for a call. Allow it in your browser settings and try again.';
+const IOS = typeof navigator !== 'undefined' && /iPhone|iPad|iPod/.test(navigator.userAgent);
+const STANDALONE = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone);
+/** The real reason the mic could not be opened — "not allowed" is only one of them. */
+function micError(e) {
+  const n = e?.name || '';
+  if (n === 'NotAllowedError' || n === 'SecurityError') {
+    if (IOS) return STANDALONE
+      ? 'Microphone is blocked for this app. On iPhone: Settings → Apps → Safari → Microphone → Allow (or Ask), then close the app fully and open it again.'
+      : 'Microphone is blocked for this site. Tap "aA" in the address bar → Website Settings → Microphone → Allow, then try again.';
+    return 'Microphone access is blocked. Allow it for this site in your browser settings and try again.';
+  }
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No microphone was found on this device.';
+  if (n === 'NotReadableError' || n === 'AbortError' || n === 'InvalidStateError') return 'The microphone is busy (another call or app is using it). Close it and try again.';
+  return `Could not open the microphone${n ? ` (${n})` : ''}. Please try again.`;
+}
+
+/** Ask for the mic; a busy mic right after the ringtone usually frees up within a moment, so retry once. */
+async function openMic() {
+  try {
+    // iPhone (iOS 17+): a call needs a session that can record.
+    if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
+  } catch {}
+  for (let i = 0; ; i++) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      s.getTracks().forEach((t) => t.stop()); // permission only; the SDK opens its own stream
+      return;
+    } catch (e) {
+      const busy = ['NotReadableError', 'AbortError', 'InvalidStateError'].includes(e?.name);
+      if (busy && i === 0) {
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+      throw new Error(micError(e));
+    }
+  }
+}
 
 export function useVoiceCall(getSession) {
   const conv = useRef(null);
@@ -33,12 +70,8 @@ export function useVoiceCall(getSession) {
     mutedRef.current = false;
     try {
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) throw new Error('Calls need a secure (https) connection.');
-      try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-        s.getTracks().forEach((t) => t.stop()); // permission only; the SDK opens its own stream
-      } catch {
-        throw new Error(MIC_ERR);
-      }
+      stopRinging(); // release the ringtone before the mic opens
+      await openMic();
       const session = await getSession(args);
       const { Conversation } = await import('@elevenlabs/client');
       conv.current = await Conversation.startSession({

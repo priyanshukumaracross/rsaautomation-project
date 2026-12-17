@@ -5,6 +5,9 @@
  * generated once as a looping WAV and played through an <audio> element. Media elements keep playing on iPhone
  * when the ringer switch is on silent (WebAudio does not), and they survive the screen dimming.
  *
+ * Never set navigator.audioSession.type = 'playback' here: on iPhone that session type has no microphone, so the
+ * call that follows the ring fails with "microphone not allowed" even though permission was given.
+ *
  * Browsers only let a page make sound after the user has touched it, so primeRinger() unlocks the element on the
  * first tap/keypress anywhere in the app. If a call arrives before that, it starts ringing on the next tap.
  */
@@ -81,7 +84,8 @@ function stopListening() {
 export function primeRinger() {
   if (typeof document === 'undefined' || primed) return;
   try {
-    if (navigator.audioSession) navigator.audioSession.type = 'playback'; // iOS 17+: ignore the silent switch
+    // Undo the old 'playback' setting (it blocks the microphone on iPhone); 'auto' lets the call use the mic.
+    if (navigator.audioSession && navigator.audioSession.type === 'playback') navigator.audioSession.type = 'auto';
   } catch {}
   GESTURES.forEach((e) => document.addEventListener(e, onGesture, true));
 }
