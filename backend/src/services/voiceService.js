@@ -16,6 +16,7 @@ import * as journey from './journeyService.js';
 import { findCustomerByPhone, issueForService, callBot, botConfigured } from './botService.js';
 import { loadCase } from './broadcast.js';
 import { withOutbox } from './outbox.js';
+import { sendOtp, verifyOtp } from './otpService.js';
 import * as rings from './ringService.js';
 import { on } from './eventBus.js';
 import { log } from '../lib/logger.js';
@@ -159,7 +160,8 @@ async function customerUpdate(caseId, purpose) {
   const lang = c.language === 'en' ? 'en' : 'hi';
   const g = greetingIST();
   const persona = V().personaName;
-  const first = String(c.customer_row?.first_name || '').trim().split(/\s+/)[0];
+  const caller = c.whatsapp && c.whatsapp !== c.customer_row?.mobile ? await db.one('SELECT first_name FROM customers WHERE mobile = $1', [c.whatsapp]) : null;
+  const first = c.whatsapp && c.whatsapp !== c.customer_row?.mobile ? String(caller?.first_name || '').trim().split(/\s+/)[0] : String(c.customer_row?.first_name || '').trim().split(/\s+/)[0];
   const left = c.promised_by ? Math.max(1, Math.round((new Date(c.promised_by).getTime() - Date.now()) / 60000)) : c.promised_eta_min;
   const org = c.vendor_row?.org || null;
   const hi = `${g.hi}${first ? ` ${first} जी` : ''}, मैं ${persona}, Across Assist से।`;
@@ -419,6 +421,62 @@ const TOOLS = {
     };
   },
 
+  /**
+   * Booking for a policy that isn't on the caller's own number (family member's / company vehicle): registration +
+   * the mobile number on that policy must match the CRM, then an OTP goes to that mobile on WhatsApp.
+   */
+  async verify_vehicle_owner(p) {
+    const st = callState(p.conversation_id);
+    const reg = normPlate(p.registration || '');
+    const mobile = normalizeMobile(p.registered_mobile || '');
+    if (reg.replace(/\s/g, '').length < 6 || !isIndianMobile(mobile)) return { match: false, say_hint: 'Ask for the full vehicle registration number and the ten-digit mobile number on that policy.' };
+    const cu = await db.one('SELECT id, first_name FROM customers WHERE mobile = $1', [mobile]);
+    const veh = cu ? (await db.many('SELECT id, reg, make, model FROM vehicles WHERE customer_id = $1', [cu.id])).find((v) => normPlate(v.reg) === reg) : null;
+    if (!veh) {
+      st.ownerFails = (st.ownerFails || 0) + 1;
+      if (st.ownerFails >= 2) {
+        await journey.escalate(null, { phone: p.caller_id, trigger: 'verification_failed', reason: `Registration ${reg} + mobile ${mask(mobile)} did not match the CRM twice` });
+        return { match: false, escalate: true, say_hint: 'Apologise: the details still do not match. A senior colleague will check this with them in the chat. End the call politely.' };
+      }
+      // Never say which of the two didn't match.
+      return { match: false, attempts: st.ownerFails, say_hint: 'These details do not match our records (do not say which part). Ask them to check the registration number and the mobile number on the policy once more.' };
+    }
+    try {
+      await sendOtp(mobile);
+    } catch (e) {
+      return { match: true, otp_sent: false, say_hint: e.status === 429 ? 'Too many codes were requested for that number. Ask them to try again in ten minutes, or offer a colleague.' : 'The OTP could not be sent right now. Apologise and offer a colleague in the chat.' };
+    }
+    st.pendingOwner = { customerId: cu.id, vehicleId: veh.id, mobile, reg: veh.reg, makeModel: `${veh.make} ${veh.model}` };
+    journey.logInteraction({ extId: extId(p.conversation_id), phone: p.caller_id, channel: 'voice', meta: { ownerOtpSentTo: mobile.slice(-4) } }).catch(() => {});
+    return { match: true, otp_sent: true, last4: digitsEn(mobile.slice(-4)), say_hint: `Say you have sent a six-digit OTP on WhatsApp to the number ending ${digitsEn(mobile.slice(-4))}, and ask them to read it out. Then call verify_otp. Never read the code yourself.` };
+  },
+
+  async verify_otp(p) {
+    const st = callState(p.conversation_id);
+    const po = st.pendingOwner;
+    if (!po) return { ok: false, say_hint: 'Check the registration and policy mobile first (verify_vehicle_owner).' };
+    const code = String(p.code || '').replace(/\D/g, '');
+    if (code.length !== 6) return { ok: false, say_hint: 'Ask them to read all six digits of the OTP.' };
+    try {
+      await verifyOtp(po.mobile, code);
+    } catch (e) {
+      if (e.code === 'wrong_code') return { ok: false, left: e.details?.left ?? null, say_hint: 'The OTP did not match. Ask them to read it again slowly.' };
+      if (e.code === 'expired') return { ok: false, expired: true, say_hint: 'The OTP expired. Offer to send a new one (call verify_vehicle_owner again with the same details).' };
+      st.pendingOwner = null;
+      await journey.escalate(null, { phone: p.caller_id, trigger: 'verification_failed', reason: `OTP for ${mask(po.mobile)} failed 3 times` });
+      return { ok: false, locked: true, escalate: true, say_hint: 'Too many wrong codes. Apologise; a senior colleague will help them in the chat. End the call politely.' };
+    }
+    st.ownerVerified = po;
+    st.pendingOwner = null;
+    const r = await findCustomerByPhone(po.mobile);
+    const v = r?.vehicles.find((x) => normPlate(x.registration) === normPlate(po.reg));
+    const active = v?.policy?.status === 'active';
+    return {
+      ok: true, verified: true, vehicle: { registration: po.reg, make_model: po.makeModel, policy_status: v?.policy?.status || null },
+      say_hint: active ? `Verified. Continue for their ${po.makeModel}: location, safety, what happened — then create_case with vehicle_registration ${po.reg}.` : 'Verified, but this policy is not active: explain gently and offer a paid service through a colleague.',
+    };
+  },
+
   async send_location_request(p) {
     const phone = normalizeMobile(p.whatsapp_number || callState(p.conversation_id).verifiedMobile || p.caller_id);
     if (!isIndianMobile(phone)) return { sent: false, say_hint: 'Ask for a nearby landmark or area instead.' };
@@ -456,12 +514,16 @@ const TOOLS = {
 
   async create_case(p) {
     const st = callState(p.conversation_id);
-    const mobile = p.session?.k === 'c' ? p.session.phone : normalizeMobile(p.registered_mobile || st.verifiedMobile || p.caller_id);
-    const cust = isIndianMobile(mobile) ? await db.one('SELECT id FROM customers WHERE mobile = $1', [mobile]) : null;
-    if (!cust) return { created: false, error: 'not_verified', say_hint: 'Verify the policy first (verify_policy).' };
+    const callerMobile = p.session?.k === 'c' ? p.session.phone : normalizeMobile(p.registered_mobile || st.verifiedMobile || p.caller_id);
     const reg = normPlate(p.vehicle_registration || '');
+    // A policy verified on this call by registration + OTP (another person's / company vehicle) is booked on that
+    // policy holder; updates and status calls still go to the caller.
+    const owner = st.ownerVerified && (!reg || normPlate(st.ownerVerified.reg) === reg || normPlate(st.ownerVerified.reg).endsWith(reg.replace(/\s/g, ''))) ? st.ownerVerified : null;
+    const mobile = owner ? owner.mobile : callerMobile;
+    const cust = owner ? { id: owner.customerId } : isIndianMobile(mobile) ? await db.one('SELECT id FROM customers WHERE mobile = $1', [mobile]) : null;
+    if (!cust) return { created: false, error: 'not_verified', say_hint: 'Verify the policy first (verify_policy, or verify_vehicle_owner + verify_otp for a vehicle on another number).' };
     const vehicles = await db.many('SELECT id, reg FROM vehicles WHERE customer_id = $1 ORDER BY id', [cust.id]);
-    const vehicle = vehicles.find((v) => normPlate(v.reg) === reg || normPlate(v.reg).endsWith(reg)) || (vehicles.length === 1 ? vehicles[0] : null);
+    const vehicle = owner ? vehicles.find((v) => v.id === owner.vehicleId) : vehicles.find((v) => normPlate(v.reg) === reg || normPlate(v.reg).endsWith(reg)) || (vehicles.length === 1 ? vehicles[0] : null);
     if (!vehicle) return { created: false, error: 'vehicle', say_hint: 'Ask which vehicle (make and last 4 digits).' };
     const token = p.location_token || st.locationToken;
     const lr = token ? await journey.getLocationRequest(token) : null;
@@ -481,8 +543,8 @@ const TOOLS = {
         const created = await cases.createCase(cust.id, {
           vehicleId: vehicle.id, issue, loc: { line1: lr.address || 'Location shared on the call', lat: lr.lat, lng: lr.lng },
           drop: { kind: 'workshop' }, description: String(p.summary || '').slice(0, 500) || undefined,
-          remarks: ['Booked on the voice helpline (AI agent)', p.safe === 'no' ? 'NOT SAFE — priority' : null, ...qa.map((x) => `${x.q} ${x.a}`)].filter(Boolean).join(' · ').slice(0, 2000),
-          extRef: key, whatsapp: mobile,
+          remarks: ['Booked on the voice helpline (AI agent)', owner && owner.mobile !== callerMobile ? `Identity verified by OTP to the policy mobile ending ${owner.mobile.slice(-4)}; caller ${mask(callerMobile)}` : null, p.safe === 'no' ? 'NOT SAFE — priority' : null, ...qa.map((x) => `${x.q} ${x.a}`)].filter(Boolean).join(' · ').slice(0, 2000),
+          extRef: key, whatsapp: isIndianMobile(callerMobile) ? callerMobile : mobile,
           intake: { channel: 'voice', summary: String(p.summary || '').slice(0, 500), service: SERVICES[ISSUES[issue]?.svc]?.short || code, language: p.language === 'en' ? 'en' : 'hi', emergency: p.safe === 'no', answers: qa, location: { address: lr.address, lat: lr.lat, lng: lr.lng, source: 'voice_link' }, at: new Date().toISOString() },
         }, { source: 'voice', actor: 'bot:voice' });
         caseId = created.id;
@@ -810,7 +872,14 @@ export const callCustomerWithEta = (caseId, purpose) => callCustomer(caseId, pur
 const wantsCalls = (c) => config.journey.statusCalls === 'all' || (config.journey.statusCalls === 'voice' && c.source === 'voice');
 
 export async function callCustomer(caseId, purpose, { once = false } = {}) {
-  const c = await db.one(`SELECT c.id, c.customer_id, c.owner, c.status, c.source, c.promised_eta_min, c.promised_by, cu.mobile FROM cases c JOIN customers cu ON cu.id = c.customer_id WHERE c.id = $1`, [caseId]);
+  // Calls go to whoever booked (the contact number) when that's an account; else the policy holder.
+  const c = await db.one(
+    `SELECT c.id, c.customer_id, c.owner, c.status, c.source, c.promised_eta_min, c.promised_by,
+            COALESCE(ca.id, c.customer_id) AS ring_to, COALESCE(ca.mobile, cu.mobile) AS mobile
+       FROM cases c JOIN customers cu ON cu.id = c.customer_id LEFT JOIN customers ca ON ca.mobile = c.whatsapp
+      WHERE c.id = $1`,
+    [caseId],
+  );
   // Status calls are information for the customer, so they continue after a human takes the case; only the bot's
   // own automation (revised ETA) stops then.
   if (!c || (purpose === 'eta_revised' && c.owner !== 'bot') || !(UPDATE_STATES[purpose] || []).includes(c.status)) return null;
@@ -825,13 +894,13 @@ export async function callCustomer(caseId, purpose, { once = false } = {}) {
   if (once && (await db.one(`SELECT 1 AS x FROM voice_rings WHERE case_id = $1 AND audience = 'customer' AND purpose = $2 LIMIT 1`, [caseId, purpose]))) return null;
   if (outboundReady()) {
     // Telephony: remember the call in voice_rings too, so a status is called once.
-    await db.query(`INSERT INTO voice_rings (case_id, audience, recipient, purpose, status, expires_at) VALUES ($1, 'customer', $2, $3, 'answered', now())`, [caseId, String(c.customer_id), purpose]);
+    await db.query(`INSERT INTO voice_rings (case_id, audience, recipient, purpose, status, expires_at) VALUES ($1, 'customer', $2, $3, 'answered', now())`, [caseId, String(c.ring_to), purpose]);
     const phone = normalizeMobile(c.mobile);
     const init = await initiationFor(phone, { purpose });
     return outboundCall({ agentId: V().agentId, to: phone, dynamicVariables: { ...init.dynamic_variables, call_purpose: purpose, first_message: upd.first, language: upd.lang }, firstMessage: upd.first });
   }
   if (!webCallsReady('customer')) return null;
-  return rings.ring({ caseId, audience: 'customer', recipient: c.customer_id, purpose, once, data: { etaMin: upd.etaMin, partner: upd.partner } });
+  return rings.ring({ caseId, audience: 'customer', recipient: c.ring_to, purpose, once, data: { etaMin: upd.etaMin, partner: upd.partner } });
 }
 
 /** After every case broadcast: one call per status for call-booked cases (dispatched → on the way, reached, done). */

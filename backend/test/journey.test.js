@@ -477,3 +477,46 @@ test('status calls: call-booked cases ring once per status (on the way, arrived,
     assert.equal((await db.one(`SELECT count(*)::int AS n FROM voice_rings WHERE case_id = $1`, [chatId])).n, 0);
   });
 });
+
+test('booking for a vehicle on another policy: registration + policy mobile → OTP → case on that policy, calls to the caller', async () => {
+  await withWebVoice(async () => {
+    const other = await db.one(`SELECT cu.id, cu.mobile, v.id AS vid, v.reg FROM customers cu JOIN vehicles v ON v.customer_id = cu.id JOIN plans p ON p.id = v.current_plan_id
+                                 WHERE cu.mobile = '9876543210' AND p.end_date > now() LIMIT 1`);
+    assert.ok(other, 'seeded second policy holder');
+    await db.query(`UPDATE cases SET status = 'cancelled' WHERE vehicle_id = $1 AND status NOT IN ('completed','cancelled')`, [other.vid]);
+    const key = voice.signSession({ k: 'c', phone: '9999999999', cid: customerId });
+    const conv = 'conv_owner_otp';
+    const base = { session_key: key, conversation_id: conv };
+    // Wrong pairing → nothing sent, no hint about which part was wrong.
+    const bad = await voice.runTool('verify_vehicle_owner', { ...base, registration: other.reg, registered_mobile: '9123456780' });
+    assert.equal(bad.match, false);
+    assert.match(bad.say_hint, /do not say which/);
+    // Before the OTP nothing can be booked on that policy.
+    const early = await voice.runTool('create_case', { ...base, vehicle_registration: other.reg, service: 'BATTERY', movable: 'no', safe: 'yes' });
+    assert.notEqual(early.created, true);
+
+    const ok = await voice.runTool('verify_vehicle_owner', { ...base, registration: other.reg.replace(/\s/g, '').toLowerCase(), registered_mobile: other.mobile });
+    assert.equal(ok.otp_sent, true, JSON.stringify(ok));
+    assert.equal((await voice.runTool('verify_otp', { ...base, code: '000000' })).ok, false, 'wrong code');
+    const v = await voice.runTool('verify_otp', { ...base, code: '123456' });
+    assert.equal(v.verified, true, JSON.stringify(v));
+
+    const lr = await journey.createLocationRequest({ phone: '9999999999', send: false });
+    await journey.receiveLocation(lr.token, { lat: 28.42, lng: 77.04 });
+    const r = await voice.runTool('create_case', { ...base, location_token: lr.token, vehicle_registration: other.reg, service: 'BATTERY', summary: 'Battery dead', movable: 'no', safe: 'yes', language: 'en' });
+    assert.equal(r.created, true, JSON.stringify(r));
+    const c = await db.one('SELECT customer_id, vehicle_id, whatsapp, remarks FROM cases WHERE id = $1', [r.case_id]);
+    assert.equal(c.customer_id, other.id, 'booked on the verified policy');
+    assert.equal(c.vehicle_id, other.vid);
+    assert.equal(c.whatsapp, '9999999999', 'updates go to the caller');
+    assert.match(c.remarks, /verified by OTP/);
+
+    // The partner accepts → the status call rings in the CALLER's chat app.
+    await db.query(`UPDATE assignments SET status = 'revoked', ended_at = now() WHERE case_id = $1 AND status IN ('offered','accepted')`, [r.case_id]);
+    await db.query(`UPDATE cases SET status = 'searching', vendor_id = NULL WHERE id = $1`, [r.case_id]);
+    await db.query(`INSERT INTO assignments (case_id, vendor_id, status, accept_deadline, distance_km, source) VALUES ($1, 'VND-1042', 'offered', now() + interval '60 seconds', 3, 'crm')`, [r.case_id]);
+    await cases.acceptCase('VND-1042', r.case_id, { etaMin: 10 });
+    const ring = await ringFor(r.case_id, 'customer', 'status_update');
+    assert.equal(String(ring?.recipient), String(customerId));
+  });
+});
