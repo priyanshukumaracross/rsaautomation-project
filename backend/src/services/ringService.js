@@ -5,6 +5,9 @@
  *
  *   status_update  customer: partner confirmed + ETA (vendor ETA + buffer)
  *   eta_revised    customer: partner running late, revised ETA
+ *   on_the_way     customer: partner dispatched — driver, vehicle number, ETA
+ *   arrival_confirm customer: partner marked "Reached" — have they met you?
+ *   closure_confirm customer: partner marked the job done — is the vehicle fine? (+ rating)
  *   eta_check      partner: your ETA has passed — reached? how many more minutes?
  */
 import { db, json } from '../db/index.js';
@@ -21,8 +24,10 @@ export const ringView = (r) => ({
 });
 
 /** Rings one person about one case (replacing any call still ringing for the same case). */
-export async function ring({ caseId, audience, recipient, purpose, data = null, ttlSec = config.journey.ringSec }) {
+export async function ring({ caseId, audience, recipient, purpose, data = null, ttlSec = config.journey.ringSec, once = false }) {
   const rec = String(recipient);
+  // once: a status call (on the way / arrived / done) rings at most one time per case, however often the case is broadcast.
+  if (once && (await db.one(`SELECT 1 AS x FROM voice_rings WHERE case_id = $1 AND audience = $2 AND purpose = $3 LIMIT 1`, [caseId, audience, purpose]))) return null;
   const old = await db.many(
     `UPDATE voice_rings SET status = 'cancelled' WHERE audience = $1 AND recipient = $2 AND case_id = $3 AND status = 'ringing' RETURNING id`,
     [audience, rec, caseId],
@@ -66,11 +71,11 @@ export async function declineRing(id, audience, recipient) {
 }
 
 /** Stops every call still ringing about a case (e.g. the partner tapped "Reached" before answering the check). */
-export async function cancelRings(caseId, { audience = null, purpose = null } = {}) {
+export async function cancelRings(caseId, { audience = null, purpose = null, except = [] } = {}) {
   const rows = await db.many(
     `UPDATE voice_rings SET status = 'cancelled' WHERE case_id = $1 AND status = 'ringing'
-        AND ($2::text IS NULL OR audience = $2) AND ($3::text IS NULL OR purpose = $3) RETURNING id, audience, recipient`,
-    [caseId, audience, purpose],
+        AND ($2::text IS NULL OR audience = $2) AND ($3::text IS NULL OR purpose = $3) AND NOT (purpose = ANY($4::text[])) RETURNING id, audience, recipient`,
+    [caseId, audience, purpose, except],
   );
   for (const r of rows) emit(r.audience, r.recipient, { cancelled: r.id });
 }

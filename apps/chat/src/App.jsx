@@ -162,7 +162,7 @@ function CaseBanner({ c }) {
           {c.partner && (
             <div className="partner">
               <div><b>{c.partner.name}</b><small>{c.partner.org} · {c.partner.veh}{c.partner.plate ? ` · ${c.partner.plate}` : ''}</small></div>
-              {c.partner.phone && <a className="call" href={`tel:${String(c.partner.phone).replace(/\s/g, '')}`}>Call</a>}
+              {c.partner.phone && <a className="call-link" href={`tel:${String(c.partner.phone).replace(/\s/g, '')}`}>Call</a>}
             </div>
           )}
           {CUSTOMER_APP_URL && c.state === 'active' && <a className="track" href={CUSTOMER_APP_URL} target="_blank" rel="noreferrer">Track live on the map ↗</a>}
@@ -318,6 +318,14 @@ function ringTone() {
   navigator.vibrate?.([400, 200, 400]);
 }
 
+const RING_LABEL = {
+  status_update: 'Partner confirmed — calling with the arrival time…',
+  eta_revised: 'Calling with an updated arrival time…',
+  on_the_way: 'Your partner is on the way…',
+  arrival_confirm: 'Has the partner reached you?',
+  closure_confirm: 'Is your vehicle fine now?',
+};
+
 /** "Across Assist calling…" — the status call after a partner confirms (or revises) their arrival time. */
 function IncomingCall({ ring, onAnswer, onDecline }) {
   useEffect(() => {
@@ -331,9 +339,9 @@ function IncomingCall({ ring, onAnswer, onDecline }) {
       <div className="call-h">
         <div className="call-av ringing"><img src={logo} alt="" /></div>
         <div className="call-name">Across Assist</div>
-        <div className="call-st">{ring.purpose === 'eta_revised' ? 'Calling with an updated arrival time…' : 'Calling about your request…'}</div>
+        <div className="call-st">{RING_LABEL[ring.purpose] || 'Calling about your request…'}</div>
       </div>
-      <div className="call-cap"><p className="call-hint">{ring.data?.partner ? `${ring.data.partner} · ` : ''}{ring.data?.etaMin ? `about ${ring.data.etaMin} min` : ''}</p></div>
+      <div className="call-cap"><p className="call-hint">{ring.data?.partner || ''}{ring.data?.etaMin && ['status_update', 'eta_revised', 'on_the_way'].includes(ring.purpose) ? ` · about ${ring.data.etaMin} min` : ''}</p></div>
       <div className="call-b">
         <button className="call-btn end" onClick={onDecline} aria-label="Decline"><I n="phone" s={28} /></button>
         <button className="call-btn answer" onClick={onAnswer} aria-label="Answer"><I n="phone" s={28} /></button>

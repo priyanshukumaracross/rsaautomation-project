@@ -426,3 +426,46 @@ test('vendor-led ETA: tapping Accept without an ETA falls back to the drive esti
   const types = (await db.many('SELECT type FROM case_events WHERE case_id = $1', [id])).map((r) => r.type);
   assert.ok(types.includes('eta.vendor_estimated'));
 });
+
+test('status calls: call-booked cases ring once per status (on the way, arrived, done); chat-booked cases do not', async () => {
+  await withWebVoice(async () => {
+    const { loadCase } = await import('../src/services/broadcast.js');
+    const { id } = await offeredCase();
+    await cases.acceptCase('VND-1042', id, { etaMin: 15 });
+    await db.query(`UPDATE cases SET status = 'dispatched', driver = '{"name":"Akash","phone":"9000000009"}'::jsonb, tow_vehicle = '{"plate":"HR26AB1234"}'::jsonb WHERE id = $1`, [id]);
+    await voice.syncCaseToVoice(await loadCase(id));
+    await voice.syncCaseToVoice(await loadCase(id)); // repeated broadcasts → still one call
+    const n = await db.one(`SELECT count(*)::int AS n FROM voice_rings WHERE case_id = $1 AND purpose = 'on_the_way'`, [id]);
+    assert.equal(n.n, 1, 'one on-the-way call');
+    const otw = await ringFor(id, 'customer', 'on_the_way');
+    const s1 = await voice.startCustomerWebCall(customerId, { ringId: otw.id });
+    assert.match(s1.dynamicVariables.first_message, /Akash/);
+    assert.match(s1.dynamicVariables.first_message, /HR26AB1234/);
+
+    await db.query(`UPDATE cases SET status = 'reached' WHERE id = $1`, [id]);
+    await voice.syncCaseToVoice(await loadCase(id));
+    const arr = await ringFor(id, 'customer', 'arrival_confirm');
+    assert.ok(arr, 'arrival confirmation call rings');
+    const s2 = await voice.startCustomerWebCall(customerId, { ringId: arr.id });
+    assert.match(s2.dynamicVariables.first_message, /(मिल गए|met you)/);
+    const r = await voice.runTool('confirm_arrival', { session_key: s2.dynamicVariables.session_key, conversation_id: 'conv_arr', arrived: true });
+    assert.equal(r.ok, true);
+    assert.equal((await db.one('SELECT arrival_confirmed FROM cases WHERE id = $1', [id])).arrival_confirmed, 'yes');
+
+    await db.query(`UPDATE cases SET status = 'completed', completed_at = now() WHERE id = $1`, [id]);
+    await voice.syncCaseToVoice(await loadCase(id));
+    const done = await ringFor(id, 'customer', 'closure_confirm');
+    const s3 = await voice.startCustomerWebCall(customerId, { ringId: done.id });
+    const r3 = await voice.runTool('confirm_service', { session_key: s3.dynamicVariables.session_key, conversation_id: 'conv_done', resolved: true, rating: 5 });
+    assert.equal(r3.rated, true);
+    const c = await db.one('SELECT closure_confirmed, rating FROM cases WHERE id = $1', [id]);
+    assert.deepEqual(c, { closure_confirmed: 'yes', rating: 5 });
+
+    // A chat-booked case gets chat messages, not calls.
+    const { id: chatId } = await offeredCase();
+    await db.query(`UPDATE cases SET source = 'chat' WHERE id = $1`, [chatId]);
+    await cases.acceptCase('VND-1042', chatId, { etaMin: 15 });
+    await new Promise((res) => setTimeout(res, 200));
+    assert.equal((await db.one(`SELECT count(*)::int AS n FROM voice_rings WHERE case_id = $1`, [chatId])).n, 0);
+  });
+});

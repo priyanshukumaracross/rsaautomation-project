@@ -61,6 +61,9 @@ export const config = Object.freeze({
     vendorEtaChecks: int(process.env.VENDOR_ETA_CHECKS, 1),
     // How long an in-app call keeps ringing before it counts as missed.
     ringSec: int(process.env.VOICE_RING_SEC, 45),
+    // Status calls to the customer (partner confirmed / on the way / arrived / done): 'voice' = only for cases booked
+    // on a voice call (chat-booked cases get chat messages), 'all', or 'off'.
+    statusCalls: ['all', 'off'].includes(process.env.STATUS_CALLS) ? process.env.STATUS_CALLS : 'voice',
     // Time to get a partner to accept and set off, added to the drive time when no partner is assigned yet.
     assignAllowanceMin: int(process.env.ETA_ASSIGN_ALLOWANCE_MIN, 5),
     // Used when no partner is in range to estimate from.

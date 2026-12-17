@@ -91,6 +91,8 @@ const CUSTOMER_TOOLS = [
     reason: str('One line'), priority: bool('true when safety is involved'),
   }, ['trigger']),
   tool('flag_safety', 'Customer is not at a safe place: Priority: Safety, a colleague is alerted in parallel. Continue the call.', { case_id: str('Case id if any'), reason: str('What makes it unsafe') }),
+  tool('confirm_arrival', 'Status call arrival_confirm: record whether the partner has actually met the customer.', { case_id: str('Case id ({{open_case_id}}) if known'), arrived: bool('true = the partner is with them') }, ['arrived'], { preSpeech: 'off' }),
+  tool('confirm_service', 'Status call closure_confirm: record whether the vehicle is fine now, and the 1–5 rating if they give one.', { case_id: str('Case id ({{open_case_id}}) if known'), resolved: bool('true = the vehicle is fine'), rating: num('1 to 5, if given') }, ['resolved'], { preSpeech: 'off' }),
 ];
 const VENDOR_TOOLS = [
   { ...tool('vendor_decision', 'Record the partner\'s answer to the job offer. On accept, eta_minutes (the partner\'s own arrival time) is required.', { assignment_id: str('Assignment id ({{assignment_id}})'), accept: bool('Partner accepts'), eta_minutes: num('Minutes the partner says they need to reach the customer (required when accept is true)'), reason: str('Reason if declined') }, WEB ? ['accept'] : ['assignment_id', 'accept']) },
@@ -110,11 +112,16 @@ const builtIns = (transfer) => ({
     : {}),
 });
 
+const IGNORE_TERMS = ['haan', 'haan ji', 'han', 'ji', 'ji haan', 'ok', 'okay', 'achha', 'accha', 'theek hai', 'thik hai', 'hmm', 'hm', 'yes', 'right',
+  'हाँ', 'हां', 'जी', 'हाँ जी', 'जी हाँ', 'ठीक है', 'अच्छा', 'ओके', 'हम्म'];
+
 const agentBody = ({ name, prompt, firstMessage, toolIds, transfer, placeholders }) => ({
   name,
   conversation_config: {
     agent: {
       first_message: firstMessage,
+      // The opening line carries the whole update — a "haan" / "hello" over it must not cut it off.
+      disable_first_message_interruptions: true,
       language: 'hi',
       // A little temperature so she doesn't open every turn with the same words (0 = identical, robotic phrasing).
       prompt: { prompt, tool_ids: toolIds, built_in_tools: builtIns(transfer), temperature: Number(env.ELEVENLABS_TEMPERATURE ?? 0.4), ...(env.ELEVENLABS_LLM ? { llm: env.ELEVENLABS_LLM } : {}) },
@@ -123,7 +130,14 @@ const agentBody = ({ name, prompt, firstMessage, toolIds, transfer, placeholders
     },
     tts: { voice_id: env.ELEVENLABS_VOICE_ID || '<ELEVENLABS_VOICE_ID>' },
     // Said only when the LLM is slow. Plain words, no "…" (the voice reads it as a hesitation sound).
-    turn: { turn_timeout: 5, silence_end_call_timeout: 20, soft_timeout_config: { timeout_seconds: 4, message: 'Bas ek second.', use_llm_generated_message: false } },
+    // Fewer cut-offs: wait a little longer before taking the turn, no speculative replies, and short acknowledgements
+    // ("haan", "ji", "ठीक है") don't interrupt her mid-sentence. Background voices / speaker echo are ignored.
+    turn: {
+      turn_timeout: 7, silence_end_call_timeout: 25, turn_eagerness: 'patient', speculative_turn: false,
+      interruption_ignore_terms: IGNORE_TERMS, merge_with_default_ignore_terms: true,
+      soft_timeout_config: { timeout_seconds: 4, message: 'Bas ek second.', use_llm_generated_message: false },
+    },
+    vad: { background_voice_detection: true },
     conversation: { max_duration_seconds: 900 },
   },
   // Web: private agent — only the API (with your key) can start a conversation, via a short-lived token.

@@ -16,6 +16,8 @@ export async function broadcastCase(id) {
   if (c.assignment_row) toVendor(c.assignment_row.vendor_id, EVENTS.CASE_UPDATE, toVendorCase(c.assignment_row, c));
   // WhatsApp status update (no-op unless the bot is connected and the case has a WhatsApp number).
   syncCaseToWhatsApp(c).catch(() => {});
+  // Calls for case statuses (cases booked on a call). Lazy import: voiceService imports this module.
+  import('./voiceService.js').then((m) => m.syncCaseToVoice(c)).catch(() => {});
 }
 
 export async function broadcastAssignment(assignmentId) {
