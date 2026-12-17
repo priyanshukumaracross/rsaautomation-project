@@ -4,6 +4,7 @@ import { useChat } from './store.js';
 import { api, connectSocket, setUnauthorizedHandler, CUSTOMER_APP_URL } from './lib/api.js';
 import logo from './logo.png';
 import { useVoiceCall, quickPosition, fmtSecs } from './voiceCall.js';
+import { startRinging, stopRinging } from '@rsa/shared/ringer';
 
 const BOT = 'Saathi';
 const fTime = (v) => (v ? new Date(v).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }) : '');
@@ -296,28 +297,6 @@ function CallSheet({ call, onClose }) {
   );
 }
 
-/** Two short bursts, like a phone ringing (WebAudio; silent if the browser blocks audio). */
-let actx = null;
-function ringTone() {
-  try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    [0, 0.5].forEach((st) => {
-      for (let i = 0; i < 8; i++) {
-        const o = actx.createOscillator();
-        const g = actx.createGain();
-        const t = actx.currentTime + st + i * 0.05;
-        o.frequency.value = i % 2 ? 440 : 480;
-        g.gain.setValueAtTime(0.12, t);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
-        o.connect(g).connect(actx.destination);
-        o.start(t);
-        o.stop(t + 0.05);
-      }
-    });
-  } catch {}
-  navigator.vibrate?.([400, 200, 400]);
-}
-
 const RING_LABEL = {
   status_update: 'Partner confirmed — calling with the arrival time…',
   eta_revised: 'Calling with an updated arrival time…',
@@ -330,10 +309,9 @@ const RING_LABEL = {
 /** "Across Assist calling…" — the status call after a partner confirms (or revises) their arrival time. */
 function IncomingCall({ ring, onAnswer, onDecline }) {
   useEffect(() => {
-    ringTone();
-    const i = setInterval(ringTone, 2500);
+    startRinging();
     const t = setTimeout(onDecline, Math.max(0, ring.expiresAt - Date.now()));
-    return () => { clearInterval(i); clearTimeout(t); };
+    return () => { stopRinging(); clearTimeout(t); };
   }, [ring.id]);
   return (
     <div className="callscr" role="alertdialog" aria-modal="true" aria-label="Incoming call from Across Assist">

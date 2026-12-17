@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './chat.css';
 import App from './App.jsx';
+import { primeRinger } from '@rsa/shared/ringer';
 
 // Messenger behaviour: when the keyboard opens, the chat shrinks to the visible area (header stays on top,
 // composer sits on the keyboard) instead of the browser scrolling or zooming the whole page.
@@ -30,6 +31,8 @@ if ('serviceWorker' in navigator) {
     if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
   });
 }
+
+primeRinger(); // unlock the incoming-call ringtone on the first tap
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

@@ -10,8 +10,9 @@ import { create } from 'zustand';
 import { SERVICES, EVENTS } from '@rsa/shared';
 import { useV } from '../store.js';
 import { api } from '../lib/api.js';
-import { SND, vib } from '../lib/sound.js';
+import { SND } from '../lib/sound.js';
 import { useVoiceCall, fmtSecs } from '../lib/voiceCall.js';
+import { startRinging, stopRinging } from '@rsa/shared/ringer';
 import { Ic, cx, cd, useNow } from './kit.jsx';
 
 let voiceAvail = null; // null = not checked yet
@@ -79,15 +80,6 @@ export function wireRings(so) {
 /** Answer an offer by voice from the offer screen (after declining the ring, or when it never rang). */
 export const callAboutOffer = (caseId) => useCall.getState().answer(caseId);
 
-function ringTone() {
-  if (!SND.ok()) return;
-  // Classic two-burst phone ring.
-  [0, 0.5].forEach((s) => {
-    for (let i = 0; i < 8; i++) SND.tone(i % 2 ? 440 : 480, s + i * 0.05, 0.05, 'sine', 0.16);
-  });
-  vib([400, 200, 400]);
-}
-
 export function CallHost() {
   const cases = useV((s) => s.cases);
   const token = useV((s) => s.token);
@@ -120,10 +112,9 @@ export function CallHost() {
   });
   const ringingNow = !!ringCase || !!checkCase;
   useEffect(() => {
-    if (!ringingNow) return;
-    ringTone();
-    const i = setInterval(ringTone, 2500);
-    return () => clearInterval(i);
+    if (!ringingNow || !SND.on) return;
+    startRinging();
+    return stopRinging;
   }, [ringingNow]);
 
   if (active) return <ActiveCall caseId={active} ringId={activeRing} c={cases.find((x) => x.id === active)} />;

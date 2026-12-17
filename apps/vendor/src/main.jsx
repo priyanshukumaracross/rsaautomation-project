@@ -5,6 +5,7 @@ import '@rsa/shared/map.css';
 import './styles/prototype.css';
 import './styles/app.css';
 import App from './App.jsx';
+import { primeRinger } from '@rsa/shared/ringer';
 import { useV } from './store.js';
 
 if (import.meta.env.DEV) window.__v = useV; // debugging aid in dev builds only
@@ -23,6 +24,8 @@ if ('serviceWorker' in navigator) {
     if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
   });
 }
+
+primeRinger(); // unlock the incoming-call ringtone on the first tap
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
