@@ -63,7 +63,7 @@ function tool(name, description, props = {}, required = [], extra = {}) {
       request_headers: { 'x-voice-secret': env.ELEVENLABS_TOOL_SECRET_ID ? { secret_id: env.ELEVENLABS_TOOL_SECRET_ID } : env.VOICE_TOOL_SECRET },
     },
     response_timeout_secs: extra.timeout || 10,
-    pre_tool_speech: extra.preSpeech || 'auto', // filler line when the lookup is slow ("ek second, main check kar rahi hoon")
+    pre_tool_speech: extra.preSpeech || 'auto', // one short line while a slow lookup runs ("Ek second, check karti hoon.")
     ...(extra.sound ? { tool_call_sound: 'typing', tool_call_sound_behavior: 'auto' } : {}),
   };
 }
@@ -115,12 +115,14 @@ const agentBody = ({ name, prompt, firstMessage, toolIds, transfer, placeholders
     agent: {
       first_message: firstMessage,
       language: 'hi',
-      prompt: { prompt, tool_ids: toolIds, built_in_tools: builtIns(transfer), ...(env.ELEVENLABS_LLM ? { llm: env.ELEVENLABS_LLM } : {}) },
+      // A little temperature so she doesn't open every turn with the same words (0 = identical, robotic phrasing).
+      prompt: { prompt, tool_ids: toolIds, built_in_tools: builtIns(transfer), temperature: Number(env.ELEVENLABS_TEMPERATURE ?? 0.4), ...(env.ELEVENLABS_LLM ? { llm: env.ELEVENLABS_LLM } : {}) },
       // Sample values so "Test AI agent" in the dashboard works without the app.
       dynamic_variables: { dynamic_variable_placeholders: placeholders },
     },
     tts: { voice_id: env.ELEVENLABS_VOICE_ID || '<ELEVENLABS_VOICE_ID>' },
-    turn: { turn_timeout: 5, silence_end_call_timeout: 20, soft_timeout_config: { timeout_seconds: 3, message: 'Haan ji, ek second…' } },
+    // Said only when the LLM is slow. Plain words, no "…" (the voice reads it as a hesitation sound).
+    turn: { turn_timeout: 5, silence_end_call_timeout: 20, soft_timeout_config: { timeout_seconds: 4, message: 'Bas ek second.', use_llm_generated_message: false } },
     conversation: { max_duration_seconds: 900 },
   },
   // Web: private agent — only the API (with your key) can start a conversation, via a short-lived token.

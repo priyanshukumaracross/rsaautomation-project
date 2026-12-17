@@ -156,7 +156,8 @@ function withAck(s, text) {
   if (kind === 'hazard') return `${tt(s, 'hazardAdvice')}\n\n${text}`;
   if (kind === 'relief') return `${tt(s, 'safeRelief')}\n\n${text}`;
   const acks = tt(s, 'ack');
-  return `${acks[Math.floor(Math.random() * acks.length)]} ${text}`;
+  const ack = acks[Math.floor(Math.random() * acks.length)];
+  return ack ? `${ack} ${text}` : text;
 }
 
 /** Thank-you to use for an answer just given (script A1: thank after every answer). */

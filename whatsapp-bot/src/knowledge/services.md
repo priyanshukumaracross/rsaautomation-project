@@ -151,7 +151,7 @@ These details let us send the right help the first time, so you are not kept wai
 Tags: why questions too many just send someone jaldi hurry fast quickly sawaal mat bas bhejo
 
 ## Objection: "Promise me the technician will reach in 15 minutes"
-I completely understand how important this is. I want to be honest with you: the time I share is our partner's current estimate, based on their location, and I wouldn't want to promise a time that may not hold.
+I know how much this matters right now, so I'll be honest with you: the time I share is our partner's current estimate, based on their location, and I wouldn't want to promise a time that may not hold.
 I've marked your request as time-sensitive, and if the partner can reach earlier, you'll get an update immediately.
 Tags: promise guarantee 15 minutes guaranteed time exact time fast pakka faster quicker
 

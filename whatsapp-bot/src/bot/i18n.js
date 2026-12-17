@@ -117,22 +117,23 @@ const strings = {
     error: "I'm sorry, something went wrong on my side. Please try once more, or type *agent* and I'll connect you to my colleague.",
     tooManyFailures: "I'm sorry, I wasn't able to verify your number. So that you get the best assistance, I'm connecting you to my senior colleague.",
     langSet: 'Thank you. We will continue in *English*. You can change the language anytime from the menu.',
-    ack: ["Thank you, that's very helpful.", 'Thank you.', 'Thank you for confirming.', 'Thank you for letting me know.'],
+    // '' = no thank-you this time: thanking after every single answer sounds scripted.
+    ack: ['Thanks.', 'Thank you.', 'Thanks for confirming.', '', ''],
     notUnderstood: "I'm sorry, I couldn't quite follow that.",
     locationNotReceived: "Thank you. I haven't received your location yet 📍 Could you please tap *Send location* below and allow location access when your phone asks? You can also type your full address with a nearby landmark (e.g. _Sector 44, near Huda City Centre, Gurgaon_).",
     hazardAdvice: 'Thank you for telling me. For your safety, please switch on the hazard lights and wait at a safe distance from moving traffic.',
     concern_highway: 'For your safety, please switch on the hazard lights and, if it is safe to step out, wait behind the crash barrier, away from moving traffic.',
-    concern_angry: ({ name }) => `I sincerely apologise for this${N(name)}, and I completely understand your concern. I'm taking it up personally right now.`,
+    concern_angry: ({ name }) => `I'm really sorry about this${N(name)}. I'm looking into it myself right now.`,
     concern_scared: ({ name }) =>
-      `I understand how worrying this must be${N(name)}. Please don't worry, I'm with you, and I'm taking your request on priority. Keep the hazard lights on and the doors locked, and don't open the door for anyone you don't know. If you ever feel unsafe, please call *112*.`,
-    concern_urgent: ({ name }) => `I understand you're short on time${N(name)}. I'll keep this quick: just a couple of questions so the right help is sent the first time.`,
+      `Please don't worry${N(name)}, I'm with you, and your request is on priority. Keep the hazard lights on and the doors locked, and don't open the door for anyone you don't know. If you ever feel unsafe, please call *112*.`,
+    concern_urgent: ({ name }) => `I'll keep this quick${N(name)}: just a couple of questions so the right help is sent the first time.`,
     // ── Behaviour playbook (script Part C) ──
     angerStatus: ({ status }) => `Here is where things stand: ${status}. I'm keeping a close watch on it, and you'll get the next update right here the moment it changes.`,
     angerNoCase: "Let me get help to you as quickly as possible.",
     abuseBoundary: ({ name }) => `${name ? `${name}, ` : ''}I want to help you fully, and I'll be able to do that best if we speak respectfully.`,
     abuseHandover: ({ name }) => `${name ? `${name}, s` : 'S'}o that your concern reaches the right person, I'm connecting you to my senior colleague.`,
     threat: ({ name }) =>
-      `I'm truly sorry${N(name)}, and I understand why you feel this way. Sharing your experience is entirely your right. I'd like to get this corrected for you, so I'm connecting you to my senior colleague, who will register a formal complaint and take it forward.`,
+      `I'm truly sorry${N(name)}. You have every right to share your experience. I'd like to get this put right for you, so I'm connecting you to my senior colleague, who will register a formal complaint and take it forward.`,
     compensation: ({ name }) =>
       `I'm truly sorry${N(name)}. This is far below the service you should have received. I'm not authorised to decide on compensation, so I'm connecting you to my senior colleague, who will register your complaint and review this with you.`,
     extraMoney: ({ name }) =>
@@ -255,21 +256,21 @@ const strings = {
     error: 'माफ़ कीजिए, मेरी तरफ़ से कुछ गड़बड़ हो गई। कृपया एक बार फिर कोशिश करें, या *agent* लिखें, मैं आपको अपने साथी से जोड़ दूँगी।',
     tooManyFailures: 'माफ़ कीजिए, आपका नंबर वेरिफ़ाई नहीं हो पाया। आपको सबसे अच्छी सहायता मिले, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ।',
     langSet: 'धन्यवाद। अब हम *हिंदी* में बात करेंगे। भाषा आप कभी भी मेन्यू से बदल सकते हैं।',
-    ack: ['धन्यवाद, यह जानकारी बहुत उपयोगी है।', 'धन्यवाद।', 'कन्फ़र्म करने के लिए धन्यवाद।', 'बताने के लिए धन्यवाद।'],
+    ack: ['धन्यवाद।', 'ठीक है।', 'शुक्रिया।', '', ''],
     notUnderstood: 'माफ़ कीजिए, मैं ठीक से समझ नहीं पाई।',
     locationNotReceived: 'धन्यवाद। आपकी location अभी तक मुझे नहीं मिली 📍 क्या आप कृपया नीचे *लोकेशन भेजें* बटन दबाकर, फ़ोन पूछे तो location की अनुमति दे सकते हैं? आप पास के landmark के साथ पूरा पता भी लिख सकते हैं (जैसे _सेक्टर 44, हुडा सिटी सेंटर के पास, गुड़गांव_)।',
     hazardAdvice: 'बताने के लिए धन्यवाद। आपकी सुरक्षा के लिए, कृपया hazard lights ऑन करें और चलते ट्रैफ़िक से सुरक्षित दूरी पर रहें।',
     concern_highway: 'आपकी सुरक्षा के लिए, कृपया hazard lights ऑन करें, और अगर बाहर निकलना सुरक्षित हो तो चलते ट्रैफ़िक से दूर, crash barrier के पीछे प्रतीक्षा करें।',
-    concern_angry: ({ name }) => `इसके लिए मैं हृदय से क्षमा चाहती हूँ${N(name, ' ')}, और मैं आपकी चिंता पूरी तरह समझती हूँ। मैं अभी स्वयं इसे देख रही हूँ।`,
+    concern_angry: ({ name }) => `इसके लिए मुझे सच में खेद है${N(name, ' ')}। मैं अभी ख़ुद इसे देख रही हूँ।`,
     concern_scared: ({ name }) =>
-      `मैं समझ सकती हूँ कि इस समय आप कितने चिंतित होंगे${N(name, ' ')}। आप बिल्कुल चिंता न करें, मैं आपके साथ हूँ और आपकी request को प्राथमिकता पर ले रही हूँ। Hazard lights ऑन रखें, दरवाज़े लॉक रखें और किसी अनजान व्यक्ति के लिए दरवाज़ा न खोलें। अगर कभी भी असुरक्षित लगे, तो कृपया *112* पर कॉल करें।`,
-    concern_urgent: ({ name }) => `मैं समझती हूँ कि आपके पास समय कम है${N(name, ' ')}। मैं इसे जल्दी पूरा करती हूँ: बस दो-तीन सवाल, ताकि पहली बार में ही सही मदद पहुँचे।`,
+      `आप चिंता मत कीजिए${N(name, ' ')}, मैं आपके साथ हूँ और आपकी request priority पर है। Hazard lights ऑन रखें, दरवाज़े लॉक रखें और किसी अनजान व्यक्ति के लिए दरवाज़ा न खोलें। अगर कभी भी असुरक्षित लगे, तो कृपया *112* पर कॉल करें।`,
+    concern_urgent: ({ name }) => `मैं इसे जल्दी पूरा करती हूँ${N(name, ' ')}: बस दो-तीन सवाल, ताकि पहली बार में ही सही मदद पहुँचे।`,
     angerStatus: ({ status }) => `अभी की स्थिति यह है: ${status}। मैं इस पर लगातार नज़र रख रही हूँ, और जैसे ही कुछ बदलेगा, आपको यहीं अगला अपडेट मिलेगा।`,
     angerNoCase: 'मैं जल्द से जल्द आप तक मदद पहुँचाती हूँ।',
     abuseBoundary: ({ name }) => `${name ? `${name}, ` : ''}मैं आपकी पूरी मदद करना चाहती हूँ, और यह तभी अच्छे से कर पाऊँगी जब हम आपस में सम्मान से बात करें।`,
     abuseHandover: ({ name }) => `${name ? `${name}, ` : ''}आपकी बात सही व्यक्ति तक पहुँचे, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ।`,
     threat: ({ name }) =>
-      `मुझे सच में खेद है${N(name, ' ')}, और मैं समझ सकती हूँ कि आप ऐसा क्यों महसूस कर रहे हैं। अपना अनुभव साझा करना पूरी तरह आपका अधिकार है। मैं इसे ठीक करवाना चाहती हूँ, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो औपचारिक शिकायत दर्ज करके आगे बढ़ाएँगे।`,
+      `मुझे सच में खेद है${N(name, ' ')}। अपना अनुभव शेयर करना पूरी तरह आपका अधिकार है। मैं इसे ठीक करवाना चाहती हूँ, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो औपचारिक शिकायत दर्ज करके आगे बढ़ाएँगे।`,
     compensation: ({ name }) =>
       `मुझे सच में खेद है${N(name, ' ')}। आपको जो सेवा मिलनी चाहिए थी, यह उससे बहुत कम है। मुआवज़े का निर्णय लेने का अधिकार मेरे पास नहीं है, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो आपकी शिकायत दर्ज करके इसे आपके साथ देखेंगे।`,
     extraMoney: ({ name }) =>

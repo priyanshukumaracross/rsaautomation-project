@@ -308,7 +308,7 @@ assert.equal(sess(RAHUL).pendingField, 'customer_safe', 'highway alone does not 
 assert.doesNotMatch(last(RAHUL).text, /didn't quite get/, 'after the empathy line the question is re-asked plainly');
 await say(RAHUL, 'yes we are safe on the side now');
 assert.equal(sess(RAHUL).draft.answers.customer_safe, 'yes');
-assert.match(last(RAHUL).text, /^(Thank you, that's very helpful\.|Thank you\.|Thank you for confirming\.|Thank you for letting me know\.) Can the vehicle be driven/, 'typed answer thanked (script A1), next question in the same message');
+assert.match(last(RAHUL).text, /^((Thanks|Thank you|Thanks for confirming)\. )?Can the vehicle be driven/, 'typed answer: optional short thanks, next question in the same message');
 await say(RAHUL, 'who won the cricket match yesterday');
 assert.match(last(RAHUL).text, /^I'm sorry, I couldn't quite follow that\. Can the vehicle be driven/);
 await say(RAHUL, 'it cannot move at all');
@@ -352,7 +352,7 @@ ok('script A3 safety interrupt (112 + priority hand-over); "no one hurt" relief;
 fresh(); // Scenario 11: anger → L-A-S-T once, rising again → senior colleague
 await say(RAHUL, 'my car broke down');
 await say(RAHUL, 'this is pathetic, worst service');
-assert.match(recent(), /sincerely apologise/);
+assert.match(recent(), /really sorry about this/);
 assert.equal(sess(RAHUL).mode, 'bot');
 await say(RAHUL, 'useless, worst service ever');
 assert.ok(handedOver(/L-A-S-T/));
@@ -367,7 +367,7 @@ assert.ok(handedOver(/Abusive/));
 ok('scenario 11 anger: L-A-S-T then senior colleague; scenario 12 abuse: ignore → boundary → hand-over');
 
 for (const [msg, re, reason] of [
-  ['I will post this on twitter and go to consumer court', /entirely your right/, /legal action/],
+  ['I will post this on twitter and go to consumer court', /every right to share your experience/, /legal action/],
   ['I want compensation for this delay', /not authorised to decide on compensation/, /compensation/],
   ['the mechanic is asking for extra 500 rs', /don't make any extra payment/, /extra money/],
   ['the technician is drunk and misbehaving, I feel unsafe', /call \*112\* right now/, /unsafe with the service partner/],
