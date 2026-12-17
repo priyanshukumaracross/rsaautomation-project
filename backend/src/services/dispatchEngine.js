@@ -274,8 +274,10 @@ export async function sweep() {
     const dispatches = await db.many(`SELECT id FROM assignments WHERE status = 'accepted' AND dispatch_deadline < now() ORDER BY dispatch_deadline LIMIT 50`);
     for (const { id } of dispatches) await expireDispatch(id);
 
-    for (const { id } of await db.many(STALL_SQL, [config.engine.notMovingReassignMs / 1000])) await reassignStall(id);
-    for (const { id } of await db.many(`${STALL_SQL} AND a.stall_warned_at IS NULL`, [config.engine.notMovingWarnMs / 1000])) await warnStall(id);
+    if (config.engine.notMovingCheck) {
+      for (const { id } of await db.many(STALL_SQL, [config.engine.notMovingReassignMs / 1000])) await reassignStall(id);
+      for (const { id } of await db.many(`${STALL_SQL} AND a.stall_warned_at IS NULL`, [config.engine.notMovingWarnMs / 1000])) await warnStall(id);
+    }
 
     const waiting = await db.many(
       `SELECT c.id FROM cases c
@@ -310,7 +312,7 @@ export function startEngine() {
   if (timer) return;
   timer = setInterval(sweep, config.engine.tickMs);
   timer.unref?.();
-  log.info(`dispatch engine started (tick ${config.engine.tickMs} ms, accept ${config.engine.acceptMs / 1000}s, dispatch ${config.engine.dispatchMs / 1000}s, not-moving alarm ${config.engine.notMovingWarnMs / 1000}s / reassign ${config.engine.notMovingReassignMs / 1000}s)`);
+  log.info(`dispatch engine started (tick ${config.engine.tickMs} ms, accept ${config.engine.acceptMs / 1000}s, dispatch ${config.engine.dispatchMs / 1000}s, ${config.engine.notMovingCheck ? `not-moving alarm ${config.engine.notMovingWarnMs / 1000}s / reassign ${config.engine.notMovingReassignMs / 1000}s` : 'not-moving check off'})`);
 }
 
 /** Stops the loop and waits for an in-flight sweep so the DB pool isn't closed underneath it. */

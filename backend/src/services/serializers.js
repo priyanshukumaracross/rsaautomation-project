@@ -187,7 +187,7 @@ export function toVendorCase(a, c) {
     liveEta: working ? c.eta_min : null,
     movedAt: ms(a.moved_at),
     stallWarnedAt: ms(a.stall_warned_at),
-    stallDeadline: a.dispatched_at && !a.moved_at ? ms(a.dispatched_at) + config.engine.notMovingReassignMs : null,
+    stallDeadline: config.engine.notMovingCheck && a.dispatched_at && !a.moved_at ? ms(a.dispatched_at) + config.engine.notMovingReassignMs : null, // no countdown when the check is off
     policy: c.plan_row?.certificate_no || (c.paid ? 'PAY-PER-USE' : ''),
     paid: c.paid,
   };

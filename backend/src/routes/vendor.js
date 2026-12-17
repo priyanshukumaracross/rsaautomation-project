@@ -28,6 +28,7 @@ r.get('/me', async (req, res) => {
     sla: {
       acceptMs: config.engine.acceptMs,
       dispatchMs: config.engine.dispatchMs,
+      notMovingCheck: config.engine.notMovingCheck,
       notMovingWarnMs: config.engine.notMovingWarnMs,
       notMovingReassignMs: config.engine.notMovingReassignMs,
       moveThresholdM: config.engine.moveThresholdM,

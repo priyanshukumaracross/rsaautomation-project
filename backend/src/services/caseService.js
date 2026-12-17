@@ -340,7 +340,7 @@ export async function dispatchCase(vendorId, caseId, form) {
       [caseId, json(driver), json(towVehicle), json({ ...from, at: new Date().toISOString(), source: 'depot' }), km, eta, json(rt ? { to: 'incident', ...rt, at: new Date().toISOString() } : null)],
     );
     await ob.event(tx, { caseId, vendorId, type: 'vehicle.dispatched', actor: ACTOR.vendor(vendorId), detail: `${towVehicle.vtype} · ${towVehicle.plate} · ${driver.name} · +91 ${driver.phone} · in ${fmtDur(new Date(upd.dispatched_at) - new Date(upd.accepted_at))}`, tone: 'g' });
-    await ob.event(tx, { caseId, vendorId, type: 'tracking.started', detail: `GPS sharing with CRM + customer app · ${km} km by ${rt?.source === 'osrm' ? 'road' : 'estimate'}, ETA ~${eta} min · vehicle must start moving within ${fmtWindow(config.engine.notMovingReassignMs)}`, tone: 'g' });
+    await ob.event(tx, { caseId, vendorId, type: 'tracking.started', detail: `GPS sharing with CRM + customer app · ${km} km by ${rt?.source === 'osrm' ? 'road' : 'estimate'}, ETA ~${eta} min${config.engine.notMovingCheck ? ` · vehicle must start moving within ${fmtWindow(config.engine.notMovingReassignMs)}` : ''}`, tone: 'g' });
     await ob.notify(tx, { audience: 'customer', recipient: c.customer_id, caseId, title: 'Vehicle dispatched', body: `${driver.name} · ${towVehicle.plate} is getting ready to come to you.` });
     ob.touchCase(caseId);
     ob.afterCommit(() => invalidateVendorCases(vendorId));
