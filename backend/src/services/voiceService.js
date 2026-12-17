@@ -22,6 +22,20 @@ import { log } from '../lib/logger.js';
 import { HttpError } from '../lib/errors.js';
 
 const V = () => config.voice;
+
+/* Numbers are always spoken in English words ("forty-four", "five hundred", "zero zero eight one") — Hindi number
+ * words are easy to fumble. IDs, phone-like and leading-zero numbers are read digit by digit. */
+const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+export function enNum(n) {
+  if (n < 20) return ONES[n];
+  if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? `-${ONES[n % 10]}` : '');
+  if (n < 1000) return `${ONES[Math.floor(n / 100)]} hundred${n % 100 ? ` ${enNum(n % 100)}` : ''}`;
+  return String(n).split('').map((d) => ONES[d]).join(' ');
+}
+export const digitsEn = (text) => String(text).replace(/\d+/g, (m) => (m.length >= 4 || (m.length > 1 && m[0] === '0') ? m.split('').map((d) => ONES[d]).join(' ') : enNum(Number(m))));
+/** "HR26AB1234" → "H R two six A B one two three four" */
+export const plateEn = (p) => String(p).replace(/[\s-]+/g, '').toUpperCase().split('').map((ch) => (/\d/.test(ch) ? ONES[ch] : ch)).join(' ');
 const mask = (m) => (m ? `${m.slice(0, 2)}XXXXXX${m.slice(-2)}` : '-');
 
 /* ------------------------------------------------------------------ *
@@ -137,7 +151,7 @@ async function answerCustomerRing(cu, phone, ringId) {
  */
 const UPDATE_STATES = {
   status_update: ['assigned', 'dispatched', 'enroute'], eta_revised: ['assigned', 'dispatched', 'enroute'], on_the_way: ['dispatched', 'enroute'],
-  arrival_confirm: ['reached', 'todrop'], closure_confirm: ['completed', 'atdrop'],
+  arrival_confirm: ['reached', 'todrop'], drop_reached: ['atdrop', 'completed'], closure_confirm: ['completed'],
 };
 async function customerUpdate(caseId, purpose) {
   const c = await loadCase(caseId);
@@ -151,7 +165,8 @@ async function customerUpdate(caseId, purpose) {
   const hi = `${g.hi}${first ? ` ${first} जी` : ''}, मैं ${persona}, Across Assist से।`;
   const en = `${g.en}${first ? ` ${first}` : ''}, this is ${persona} from Across Assist.`;
   const driver = c.driver?.name || null;
-  const plate = c.tow_vehicle?.plate || null;
+  const plate = c.tow_vehicle?.plate ? plateEn(c.tow_vehicle.plate) : null;
+  const drop = [c.drop_loc?.label, c.drop_loc?.line1].filter(Boolean)[0] || null;
   const who = { hi: driver ? `${org ? `${org} के ` : ''}${driver}` : org || 'हमारे पार्टनर', en: driver ? `${driver}${org ? ` from ${org}` : ''}` : org || 'Our partner' };
   const more = { hi: 'कुछ पूछना हो तो बताइए।', en: 'Is there anything you\'d like to ask?' };
   const byPurpose = {
@@ -163,12 +178,16 @@ async function customerUpdate(caseId, purpose) {
       hi: `${hi} ${who.hi} ने बताया है कि वो आपकी लोकेशन पर पहुँच गए हैं। क्या वो आपसे मिल गए हैं?`,
       en: `${en} ${who.en} has marked that they've reached your location. Have they met you?`,
     },
+    drop_reached: {
+      hi: `${hi} आपकी गाड़ी ${drop ? `${drop} ` : 'workshop '}पहुँच गई है${driver ? ` — ${driver} ने वहाँ छोड़ दी है` : ''}। ${more.hi}`,
+      en: `${en} Your vehicle has reached ${drop || 'the workshop'}${driver ? ` — ${driver} has dropped it there` : ''}. ${more.en}`,
+    },
     closure_confirm: {
       hi: `${hi} ${who.hi} ने बताया है कि काम पूरा हो गया है। क्या आपकी गाड़ी अब ठीक है?`,
       en: `${en} ${who.en} has marked the job as done. Is your vehicle working fine now?`,
     },
   };
-  if (byPurpose[purpose]) return { first: byPurpose[purpose][lang], lang, etaMin: left, partner: org };
+  if (byPurpose[purpose]) return { first: digitsEn(byPurpose[purpose][lang]), lang, etaMin: left, partner: org };
   const text = purpose === 'eta_revised'
     ? (lang === 'hi'
       ? `${hi} ${org || 'हमारे पार्टनर'} को पहुँचने में थोड़ी देर हो रही है, इसके लिए माफ़ी चाहती हूँ। मैंने अभी उनसे बात की है — अब वो लगभग ${left} मिनट में पहुँच जाएँगे। कुछ पूछना हो तो बताइए।`
@@ -176,7 +195,7 @@ async function customerUpdate(caseId, purpose) {
     : (lang === 'hi'
       ? `${hi} आपकी request के लिए ${org || 'हमारे पार्टनर'} कन्फ़र्म हो गए हैं, और लगभग ${left} मिनट में आपके पास पहुँच जाएँगे। ट्रैकिंग लिंक चैट में भेज दिया है। कुछ पूछना हो तो बताइए।`
       : `${en} ${org || 'Our partner'} has confirmed your request and will reach you in about ${left} minutes. The tracking link is in your chat. Is there anything you'd like to ask?`);
-  return { first: text, lang, etaMin: left, partner: org };
+  return { first: digitsEn(text), lang, etaMin: left, partner: org };
 }
 
 /* Everything the partner may ask about, in one place for the agent. The customer's number is NOT included —
@@ -230,12 +249,12 @@ async function etaCheckVars(caseId, vendorId, { channel = 'web' } = {}) {
     call_purpose: 'eta_check', persona_name: persona, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
     service, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''), accept_window_secs: '', channel,
     problem: brief.problem, case_details: brief.details, eta_info: etaInfo,
-    first_message: `Namaste, Across Assist se ${persona} bol rahi hoon — ${a.make} ${a.model} ke ${service} case ke baare mein. Aapne ${a.vendor_eta_min ?? 'kuch'} minute bataye the, wo time ho gaya hai. Kya aap customer ke paas pahunch gaye hain?`,
+    first_message: digitsEn(`Namaste, Across Assist se ${persona} bol rahi hoon — ${a.make} ${a.model} ke ${service} case ke baare mein. Aapne ${a.vendor_eta_min ?? 'kuch'} minute bataye the, wo time ho gaya hai. Kya aap customer ke paas pahunch gaye hain?`),
     session_key: channel === 'web' ? signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), cs: caseId }) : '',
   };
 }
 
-const offerFirstMessage = (service, area) => `Namaste, Across Assist se ${V().personaName} bol rahi hoon. Aapke liye ek naya case hai — ${service}${area ? `, ${area} ke paas` : ''}. Kya aap le sakte hain?`;
+const offerFirstMessage = (service, area) => digitsEn(`Namaste, Across Assist se ${V().personaName} bol rahi hoon. Aapke liye ek naya case hai — ${service}${area ? `, ${area} ke paas` : ''}. Kya aap le sakte hain?`);
 
 /** Partner taps "Answer by voice" on an open offer, or answers an arrival-check ring, in the Vendor App. */
 export async function startVendorWebCall(vendorId, caseId, { ringId = null } = {}) {
@@ -339,6 +358,7 @@ export async function initiationFor(phoneRaw, { purpose = 'inbound' } = {}) {
       : `${g.en}${vars.first_name ? ` ${vars.first_name}` : ''}, this is ${persona} from Across Assist. It looks like our call got cut — I have your details, so let's continue from where we were.`;
   }
   if (!first) first = lang === 'hi' ? `${g.hi}, मैं ${persona}, Across Assist रोडसाइड असिस्टेंस से। बताइए, मैं आपकी क्या मदद कर सकती हूँ?` : `${g.en}, this is ${persona} from Across Assist roadside assistance. How can I help you?`;
+  first = digitsEn(first);
   Object.assign(vars, { first_message: first, language: lang, channel: 'phone' });
   return { type: 'conversation_initiation_client_data', dynamic_variables: vars, conversation_config_override: { agent: { first_message: first, language: lang } } };
 }
@@ -479,8 +499,8 @@ const TOOLS = {
     if (p.safe === 'no') await journey.flagSafety(caseId, { reason: 'Customer said they are not at a safe place (call)' });
     journey.logInteraction({ extId: extId(p.conversation_id), caseId, phone: p.caller_id, channel: 'voice' }).catch(() => {});
     return {
-      created: true, case_id: caseId, case_id_spoken: caseId.slice(-4).split('').join(' '), eta_minutes: null,
-      say_hint: `Confirm: request registered, number ending ${caseId.slice(-4).split('').join(' ')}. Say you are confirming the nearest partner now and will call them back ${p.session?.k === 'c' ? 'in the app' : 'on this number'} with the partner's arrival time in a few minutes; updates also come in the chat. Do NOT give an arrival time yet. Close calmly.`,
+      created: true, case_id: caseId, case_id_spoken: digitsEn(caseId.slice(-4)), eta_minutes: null,
+      say_hint: `Confirm: request registered, number ending ${digitsEn(caseId.slice(-4))} (say it exactly like that, in English). Say you are confirming the nearest partner now and will call them back ${p.session?.k === 'c' ? 'in the app' : 'on this number'} with the partner's arrival time in a few minutes; updates also come in the chat. Do NOT give an arrival time yet. Close calmly.`,
     };
   },
 
@@ -689,12 +709,12 @@ export async function onPostCall(evt) {
   const term = String(d.metadata?.termination_reason || '');
   const agentEnded = /end_call|agent|transfer/i.test(term) || toolsUsed.has('end_call') || toolsUsed.has('transfer_to_number') || toolsUsed.has('escalate');
   const vendorCall = ['vendor_offer', 'eta_check'].includes(purpose) || sess?.k === 'v';
-  const statusCall = ['status_update', 'eta_revised', 'on_the_way', 'arrival_confirm', 'closure_confirm'].includes(purpose); // the update was in the first sentence + the chat
+  const statusCall = ['status_update', 'eta_revised', 'on_the_way', 'arrival_confirm', 'drop_reached', 'closure_confirm'].includes(purpose); // the update was in the first sentence + the chat
   const dropped = !vendorCall && !statusCall && !caseId && !agentEnded && !GOODBYE.test(lastUser) && (duration ?? 0) >= 5 && purpose !== 'drop_callback';
   const sentiment = DISTRESS.test(userText) ? 'distressed' : ANGRY.test(userText) ? 'angry' : 'calm';
 
   await journey.logInteraction({
-    extId: extId(d.conversation_id), caseId, phone, channel: 'voice', direction: ['drop_callback', 'vendor_offer', 'update', 'status_update', 'eta_revised', 'on_the_way', 'arrival_confirm', 'closure_confirm', 'eta_check'].includes(purpose) ? 'out' : 'in',
+    extId: extId(d.conversation_id), caseId, phone, channel: 'voice', direction: ['drop_callback', 'vendor_offer', 'update', 'status_update', 'eta_revised', 'on_the_way', 'arrival_confirm', 'drop_reached', 'closure_confirm', 'eta_check'].includes(purpose) ? 'out' : 'in',
     startedAt: d.metadata?.start_time_unix_secs ? new Date(d.metadata.start_time_unix_secs * 1000).toISOString() : null,
     endedAt: new Date().toISOString(), durationSec: duration, transcript, summary: d.analysis?.transcript_summary || null, sentiment,
     intent: purpose, dropFlag: dropped,
@@ -779,7 +799,7 @@ export function wireVoice() {
   on('eta.vendor_missed', (e) => e.caseId && !e.data?.human && callVendorEtaCheck(e.caseId).catch((err) => log.warn(`[voice] arrival check ${e.caseId} failed: ${err.message}`)));
   // Stop calls that are out of date (never the arrival / closure confirmation that the new status itself starts).
   on('vendor.arrived', (e) => e.caseId && rings.cancelRings(e.caseId, { except: ['arrival_confirm', 'closure_confirm'] }).catch(() => {}));
-  on('case.closed', (e) => e.caseId && rings.cancelRings(e.caseId, { except: ['closure_confirm'] }).catch(() => {}));
+  on('case.closed', (e) => e.caseId && rings.cancelRings(e.caseId, { except: ['closure_confirm', 'drop_reached'] }).catch(() => {}));
   on('case.reassigned', (e) => e.caseId && rings.cancelRings(e.caseId).catch(() => {}));
 }
 
@@ -791,7 +811,9 @@ const wantsCalls = (c) => config.journey.statusCalls === 'all' || (config.journe
 
 export async function callCustomer(caseId, purpose, { once = false } = {}) {
   const c = await db.one(`SELECT c.id, c.customer_id, c.owner, c.status, c.source, c.promised_eta_min, c.promised_by, cu.mobile FROM cases c JOIN customers cu ON cu.id = c.customer_id WHERE c.id = $1`, [caseId]);
-  if (!c || c.owner !== 'bot' || !(UPDATE_STATES[purpose] || []).includes(c.status)) return null;
+  // Status calls are information for the customer, so they continue after a human takes the case; only the bot's
+  // own automation (revised ETA) stops then.
+  if (!c || (purpose === 'eta_revised' && c.owner !== 'bot') || !(UPDATE_STATES[purpose] || []).includes(c.status)) return null;
   if (purpose === 'eta_revised') {
     // Chat copy of the revised ETA (the accepted ETA already goes out with "partner assigned").
     const left = c.promised_by ? Math.max(1, Math.round((new Date(c.promised_by).getTime() - Date.now()) / 60000)) : c.promised_eta_min;
@@ -813,10 +835,10 @@ export async function callCustomer(caseId, purpose, { once = false } = {}) {
 }
 
 /** After every case broadcast: one call per status for call-booked cases (dispatched → on the way, reached, done). */
-const STATUS_PURPOSE = { dispatched: 'on_the_way', reached: 'arrival_confirm', completed: 'closure_confirm' };
+const STATUS_PURPOSE = { dispatched: 'on_the_way', reached: 'arrival_confirm', atdrop: 'drop_reached', completed: 'closure_confirm' };
 export async function syncCaseToVoice(c) {
   const purpose = c && STATUS_PURPOSE[c.status];
-  if (!purpose || c.owner !== 'bot' || !wantsCalls(c)) return;
+  if (!purpose || !wantsCalls(c)) return;
   await callCustomer(c.id, purpose, { once: true }).catch((e) => log.warn(`[voice] ${purpose} call ${c.id} failed: ${e.message}`));
 }
 

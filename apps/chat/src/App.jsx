@@ -267,7 +267,7 @@ function CallSheet({ call, onClose }) {
     capRef.current?.scrollTo({ top: capRef.current.scrollHeight, behavior: 'smooth' });
   }, [lines.length]);
   return (
-    <div className="call" role="dialog" aria-modal="true" aria-label={`Voice call with ${BOT}`}>
+    <div className="callscr" role="dialog" aria-modal="true" aria-label={`Voice call with ${BOT}`}>
       <div className="call-h">
         <div className={`call-av ${live && speaking ? 'talk' : ''}`}><img src={logo} alt="" /></div>
         <div className="call-name">{BOT} <span className="ai"><I n="ai" s={10} /> AI</span></div>
@@ -323,6 +323,7 @@ const RING_LABEL = {
   eta_revised: 'Calling with an updated arrival time…',
   on_the_way: 'Your partner is on the way…',
   arrival_confirm: 'Has the partner reached you?',
+  drop_reached: 'Your vehicle reached the drop location…',
   closure_confirm: 'Is your vehicle fine now?',
 };
 
@@ -335,7 +336,7 @@ function IncomingCall({ ring, onAnswer, onDecline }) {
     return () => { clearInterval(i); clearTimeout(t); };
   }, [ring.id]);
   return (
-    <div className="call" role="alertdialog" aria-modal="true" aria-label="Incoming call from Across Assist">
+    <div className="callscr" role="alertdialog" aria-modal="true" aria-label="Incoming call from Across Assist">
       <div className="call-h">
         <div className="call-av ringing"><img src={logo} alt="" /></div>
         <div className="call-name">Across Assist</div>

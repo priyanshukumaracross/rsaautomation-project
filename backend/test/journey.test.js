@@ -352,7 +352,7 @@ test('vendor-led ETA: partner ETA + 10 → customer call; ETA missed → partner
     assert.equal(String(cr.recipient), String(customerId));
     const cs = await voice.startCustomerWebCall(customerId, { ringId: cr.id });
     assert.equal(cs.dynamicVariables.call_purpose, 'status_update');
-    assert.match(cs.dynamicVariables.first_message, /(29|30) (मिनट|minutes)/);
+    assert.match(cs.dynamicVariables.first_message, /(twenty-nine|thirty) (मिनट|minutes)/);
     assert.equal(voice.readSession(cs.dynamicVariables.session_key).cs, id);
     await assert.rejects(voice.startCustomerWebCall(customerId, { ringId: cr.id }), /call has ended/, 'a ring is answered once');
 
@@ -364,7 +364,7 @@ test('vendor-led ETA: partner ETA + 10 → customer call; ETA missed → partner
     await assert.rejects(voice.startVendorWebCall('VND-2087', id, { ringId: vr.id }), /call has ended/, 'only the partner it rang');
     const vs = await voice.startVendorWebCall('VND-1042', id, { ringId: vr.id });
     assert.equal(vs.dynamicVariables.call_purpose, 'eta_check');
-    assert.match(vs.dynamicVariables.first_message, /20 minute/);
+    assert.match(vs.dynamicVariables.first_message, /twenty minute/);
     assert.match(vs.dynamicVariables.eta_info, /20 minutes/);
 
     // Partner gives a revised ETA → customer promise = revised + buffer, and the customer is rung again.
@@ -379,7 +379,7 @@ test('vendor-led ETA: partner ETA + 10 → customer call; ETA missed → partner
     assert.ok(cr2, 'customer gets the revised ETA by call');
     const cs2 = await voice.startCustomerWebCall(customerId, { ringId: cr2.id });
     assert.match(cs2.dynamicVariables.first_message, /(माफ़ी|sorry)/);
-    assert.match(cs2.dynamicVariables.first_message, /(17|18) (मिनट|minutes)/);
+    assert.match(cs2.dynamicVariables.first_message, /(seventeen|eighteen) (मिनट|minutes)/);
 
     // Second miss → a senior colleague (no more automatic calls).
     await db.query(`UPDATE cases SET vendor_eta_by = now() - interval '1 minute' WHERE id = $1`, [id]);
@@ -440,9 +440,10 @@ test('status calls: call-booked cases ring once per status (on the way, arrived,
     const otw = await ringFor(id, 'customer', 'on_the_way');
     const s1 = await voice.startCustomerWebCall(customerId, { ringId: otw.id });
     assert.match(s1.dynamicVariables.first_message, /Akash/);
-    assert.match(s1.dynamicVariables.first_message, /HR26AB1234/);
+    assert.match(s1.dynamicVariables.first_message, /H R two six A B one two three four/);
 
-    await db.query(`UPDATE cases SET status = 'reached' WHERE id = $1`, [id]);
+    // A senior colleague took the case: the customer still gets the status calls.
+    await db.query(`UPDATE cases SET status = 'reached', owner = 'human' WHERE id = $1`, [id]);
     await voice.syncCaseToVoice(await loadCase(id));
     const arr = await ringFor(id, 'customer', 'arrival_confirm');
     assert.ok(arr, 'arrival confirmation call rings');
@@ -451,6 +452,13 @@ test('status calls: call-booked cases ring once per status (on the way, arrived,
     const r = await voice.runTool('confirm_arrival', { session_key: s2.dynamicVariables.session_key, conversation_id: 'conv_arr', arrived: true });
     assert.equal(r.ok, true);
     assert.equal((await db.one('SELECT arrival_confirmed FROM cases WHERE id = $1', [id])).arrival_confirmed, 'yes');
+
+    await db.query(`UPDATE cases SET status = 'atdrop', drop_loc = '{"label":"Royal Enfield Service, Sector 14"}'::jsonb WHERE id = $1`, [id]);
+    await voice.syncCaseToVoice(await loadCase(id));
+    const dr = await ringFor(id, 'customer', 'drop_reached');
+    assert.ok(dr, 'drop-location call rings');
+    const sd = await voice.startCustomerWebCall(customerId, { ringId: dr.id });
+    assert.match(sd.dynamicVariables.first_message, /Sector fourteen/);
 
     await db.query(`UPDATE cases SET status = 'completed', completed_at = now() WHERE id = $1`, [id]);
     await voice.syncCaseToVoice(await loadCase(id));

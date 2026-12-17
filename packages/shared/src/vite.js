@@ -36,6 +36,10 @@ export function makeConfig({ port, pwa }) {
             ],
           },
           workbox: {
+            // A new deploy takes over open apps right away (the apps reload on controllerchange).
+            skipWaiting: true,
+            clientsClaim: true,
+            cleanupOutdatedCaches: true,
             navigateFallback: '/index.html',
             navigateFallbackDenylist: [/^\/api/, /^\/socket\.io/],
             globPatterns: ['**/*.{js,css,html,png,jpg,svg,woff2}'],

@@ -9,6 +9,21 @@ import { useV } from './store.js';
 
 if (import.meta.env.DEV) window.__v = useV; // debugging aid in dev builds only
 
+// New deploy → reload once so an installed app never keeps running an old version (iPhone home-screen apps
+// otherwise stay on the cached build). Also checks for an update whenever the app comes back to the foreground.
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    location.reload();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
+  });
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <App />

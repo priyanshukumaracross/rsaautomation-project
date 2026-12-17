@@ -142,7 +142,7 @@ input, textarea { font: inherit; color: inherit; }
 .starters.lang-start button { font-size: 15px; padding: 10px 22px; }
 
 /* ---------- in-app voice call ---------- */
-.call { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; background: linear-gradient(180deg, var(--hd) 0%, #07382E 100%); color: #fff; padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom)); }
+.callscr { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; background: linear-gradient(180deg, var(--hd) 0%, #07382E 100%); color: #fff; padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom)); }
 .call-h { text-align: center; padding-top: 24px; }
 .call-av { width: 96px; height: 96px; margin: 0 auto 14px; border-radius: 50%; background: #fff; display: grid; place-items: center; overflow: hidden; box-shadow: 0 0 0 0 rgba(29,170,97,.55); }
 .call-av img { width: 80%; }
