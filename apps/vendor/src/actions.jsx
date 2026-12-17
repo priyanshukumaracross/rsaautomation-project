@@ -1,9 +1,9 @@
-import { REJECT_REASONS, RELEASE_REASONS, FLOW, nextCaseStatus, initials, normPlate, suggestVT } from '@rsa/shared';
+import { REJECT_REASONS, RELEASE_REASONS, FLOW, nextCaseStatus, initials, normPlate, suggestVT, etaMinutes } from '@rsa/shared';
 import { useV, myCase, ACTIVE } from './store.js';
 import { api } from './lib/api.js';
 import { SND } from './lib/sound.js';
 import { win, dispatchTotal } from './lib/sla.js';
-import { Ic, st, Plate, V } from './ui/kit.jsx';
+import { Ic, st, Plate, V, cx } from './ui/kit.jsx';
 
 const toastErr = (e) => V().showToast(e.message, e.code === 'network' ? 'wifiOff' : 'alert');
 
@@ -24,9 +24,27 @@ async function run(fn, after) {
 }
 
 /* ---------------- offer ---------------- */
-export const accept = (id) => run(() => api.post(`/api/vendor/cases/${id}/accept`), (c) => {
+/** Accept = one more tap to give your ETA. Across Assist tells the customer, and calls you if the time passes. */
+export function accept(id) {
+  const c = V().cases.find((x) => x.id === id);
+  const est = Math.max(5, Math.ceil(etaMinutes(Number(c?.distKm) || 5) / 5) * 5);
+  const opts = [est, est + 5, est + 10, est + 15, est + 20, est + 30];
+  V().openSheet(
+    <><div className="grab" /><div className="stack" style={st('--g:12px')}>
+      <h2 className="h-l">How soon can you reach?</h2>
+      <p className="sm muted" style={{ margin: 0 }}>{c?.distKm != null ? `${c.distKm} km away. ` : ''}Pick a time you can keep. If it passes, Across Assist will call you for an update.</p>
+      <div className="eta-grid">
+        {opts.map((m) => <button key={m} className={cx('btn', m === est ? 'btn-accept' : 'btn-ghost')} onClick={() => acceptWithEta(id, m)}><span>{m} min</span></button>)}
+      </div>
+      <button className="btn btn-ghost" onClick={() => V().closeSheet()}>Go back</button>
+    </div></>,
+  );
+}
+
+const acceptWithEta = (id, etaMin) => run(() => api.post(`/api/vendor/cases/${id}/accept`, { etaMin }), (c) => {
+  V().closeSheet();
   SND.done();
-  V().showToast(`Case accepted. Dispatch a vehicle within ${win(dispatchTotal(c))}.`);
+  V().showToast(`Case accepted · ETA ${etaMin} min. Dispatch a vehicle within ${win(dispatchTotal(c))}.`);
 });
 
 export function rejectSheet(id) {

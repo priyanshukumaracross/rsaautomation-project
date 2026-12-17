@@ -1,8 +1,13 @@
 /**
  * RSA Assistance Automation Journey — the CRM side of "CRM is the CPU".
  *
- *   ETA promise   customer ETA = system ETA + buffer (10 on-spot / 15 towing), set when the case is created and
- *                 again after every reassignment. The buffer is internal; the customer hears one number.
+ *   ETA promise   vendor-led. While searching, an internal promise (system ETA + 10 on-spot / 15 towing) only drives
+ *                 the search SLA — the customer is NOT given a number at registration. When a partner accepts they
+ *                 give their own ETA; the customer is told vendor ETA + ETA_CUSTOMER_BUFFER_MIN (10) by an outbound
+ *                 status call (+ chat message).
+ *   Arrival check the partner's ETA passes before "Reached" → outbound call to the partner (arrived? revised ETA?) →
+ *                 revised ETA + buffer goes to the customer by call. A second miss → human. No answer → the
+ *                 customer promise (+10) breaches and the rule below takes over.
  *   Breach rule   promise missed → breach #1: bot reassigns (or keeps a partner who is driving and close) and
  *                 tells the customer the new ETA. Breach #2, or the 2nd post-acceptance reassignment → human.
  *   Escalation    owner = human, task in the human queue (SLA), AI summary card, customer told a senior agent
@@ -25,6 +30,7 @@ import { invalidateVendorCases } from './trackingService.js';
 import { reverseGeocode, forwardGeocodeLoose, looksLikeAddress } from './geoService.js';
 import { callBot, botConfigured } from './botService.js';
 import { publish, on } from './eventBus.js';
+import { expireRings } from './ringService.js';
 import { badRequest, notFound, conflict } from '../lib/errors.js';
 import { log } from '../lib/logger.js';
 
@@ -125,9 +131,74 @@ export async function promiseEta(caseId, { reason = 'created', force = false } =
 }
 
 /* ================================================================== *
+ * Vendor-led ETA
+ * ================================================================== */
+const VENDOR_ETA_STATES = ['assigned', 'dispatched', 'enroute'];
+const clampEta = (m) => Math.max(1, Math.min(240, Math.round(Number(m))));
+
+/**
+ * The partner's ETA (on acceptance, or revised on the arrival-check call) → the customer's promise is that + buffer.
+ * Runs inside the caller's transaction; the audit row publishes `eta.vendor_set` after COMMIT (→ customer call).
+ */
+export async function setVendorEta(tx, ob, caseId, etaMin, { reason = 'accepted', actor = null } = {}) {
+  const m = clampEta(etaMin);
+  const buf = J().customerBufferMin;
+  const promised = m + buf;
+  await tx.query(
+    `UPDATE cases SET vendor_eta_min = $2, vendor_eta_by = now() + make_interval(mins => $2),
+            promised_eta_min = $3, promised_by = now() + make_interval(mins => $3), base_eta_min = COALESCE(base_eta_min, $2), updated_at = now()
+      WHERE id = $1`,
+    [caseId, m, promised],
+  );
+  await ob.event(tx, {
+    caseId, type: 'eta.vendor', actor, tone: reason === 'accepted' ? 'g' : 'o',
+    detail: `${reason === 'accepted' ? 'Partner ETA' : 'Revised partner ETA'} ${m} min → customer told ${promised} min (+${buf} min buffer)`,
+    data: { reason, vendorEtaMin: m, promisedEtaMin: promised },
+  });
+  ob.touchCase(caseId);
+  return { vendorEtaMin: m, promisedEtaMin: promised };
+}
+
+/** Same, in its own transaction (arrival-check call). */
+export async function reviseVendorEta(caseId, etaMin, { actor = null } = {}) {
+  let out = null;
+  await withOutbox(async (tx, ob) => {
+    const c = await tx.one('SELECT status FROM cases WHERE id = $1 FOR UPDATE', [caseId]);
+    if (!c || !VENDOR_ETA_STATES.includes(c.status)) return;
+    out = await setVendorEta(tx, ob, caseId, etaMin, { reason: 'revised', actor });
+  });
+  return out;
+}
+
+/** Partner ETAs that have passed without "Reached" → `eta.vendor_missed` (→ arrival-check call) or a human. */
+async function sweepVendorEta() {
+  const due = await db.many(
+    `UPDATE cases SET vendor_eta_by = NULL, vendor_eta_checks = vendor_eta_checks + 1, updated_at = now()
+      WHERE owner = 'bot' AND vendor_eta_by IS NOT NULL AND vendor_eta_by < now() AND status = ANY($1::text[])
+      RETURNING id, vendor_id, status, vendor_eta_min, vendor_eta_checks`,
+    [VENDOR_ETA_STATES],
+  );
+  for (const c of due) {
+    const human = c.vendor_eta_checks > J().vendorEtaChecks;
+    await withOutbox(async (tx, ob) => {
+      await ob.event(tx, {
+        caseId: c.id, vendorId: c.vendor_id, type: 'eta.vendor_missed', tone: 'r',
+        detail: `Partner ETA (${c.vendor_eta_min} min) passed, not reached yet (${c.status}) · ${human ? 'missed again → senior colleague' : 'arrival-check call to the partner'}`,
+        data: { check: c.vendor_eta_checks, human },
+      });
+      ob.touchCase(c.id);
+    }).catch((e) => log.warn(`[journey] vendor ETA miss ${c.id}: ${e.message}`));
+    if (human) await escalate(c.id, { trigger: 'eta_breach_2', reason: `Partner missed their ETA ${c.vendor_eta_checks} times` }).catch((e) => log.error(`[journey] escalate ${c.id} failed`, e));
+  }
+}
+
+/** Partner says on the arrival-check call that they can't make it → reassign now (counts as a breach). */
+export const partnerCannotCome = (caseId) => handleBreach(caseId, { force: true, why: 'Partner says they cannot reach' });
+
+/* ================================================================== *
  * Breach → reassignment → escalation
  * ================================================================== */
-async function handleBreach(caseId) {
+async function handleBreach(caseId, { force = false, why = null } = {}) {
   const c0 = await db.one(
     `SELECT c.*, a.status AS a_status, a.moved_at FROM cases c LEFT JOIN assignments a ON a.id = c.assignment_id WHERE c.id = $1`,
     [caseId],
@@ -135,17 +206,18 @@ async function handleBreach(caseId) {
   if (!c0) return;
   const breachNo = c0.breach_count + 1;
   const escalateNow = breachNo >= J().escalateAtBreach;
-  const keep = !escalateNow && c0.status === 'enroute' && c0.moved_at && c0.eta_min != null && c0.eta_min <= J().keepIfEtaWithinMin;
+  const keep = !force && !escalateNow && c0.status === 'enroute' && c0.moved_at && c0.eta_min != null && c0.eta_min <= J().keepIfEtaWithinMin;
   let action = null;
   let vendorToRefresh = null;
 
   await withOutbox(async (tx, ob) => {
     const c = await tx.one('SELECT * FROM cases WHERE id = $1 FOR UPDATE', [caseId]);
-    if (!c || c.owner !== 'bot' || !PRE_ARRIVAL.includes(c.status) || !c.promised_by || new Date(c.promised_by).getTime() > Date.now()) return;
-    await tx.query('UPDATE cases SET breach_count = breach_count + 1, promised_by = NULL, updated_at = now() WHERE id = $1', [caseId]);
+    if (!c || c.owner !== 'bot' || !PRE_ARRIVAL.includes(c.status)) return;
+    if (!force && (!c.promised_by || new Date(c.promised_by).getTime() > Date.now())) return;
+    await tx.query('UPDATE cases SET breach_count = breach_count + 1, promised_by = NULL, vendor_eta_by = NULL, updated_at = now() WHERE id = $1', [caseId]);
     await ob.event(tx, {
       caseId, vendorId: c.vendor_id, type: 'eta.breached', tone: 'r',
-      detail: `Breach #${breachNo} · promised ${c.promised_eta_min} min · ${c.vendor_id ? `partner ${c.vendor_id} (${c.status})` : 'no partner yet'}`,
+      detail: `Breach #${breachNo} · ${why || `promised ${c.promised_eta_min} min`} · ${c.vendor_id ? `partner ${c.vendor_id} (${c.status})` : 'no partner yet'}`,
       data: { breach: breachNo, status: c.status },
     });
     ob.touchCase(caseId);
@@ -163,7 +235,7 @@ async function handleBreach(caseId) {
     action = 'reassign';
     const a = await tx.one(`SELECT * FROM assignments WHERE case_id = $1 AND status IN ('offered','accepted','active') FOR UPDATE`, [caseId]);
     if (a) {
-      await tx.query(`UPDATE assignments SET status = 'revoked', reason = 'ETA breach — reassigned', ended_at = now() WHERE id = $1`, [a.id]);
+      await tx.query(`UPDATE assignments SET status = 'revoked', reason = $2, ended_at = now() WHERE id = $1`, [a.id, why ? `${why} — reassigned` : 'ETA breach — reassigned']);
       await ob.notify(tx, { audience: 'vendor', recipient: a.vendor_id, caseId, kind: 'bad', title: 'Case reassigned — ETA missed', body: `${caseId} missed the promised arrival time and has been given to another partner.` });
       if (['accepted', 'active'].includes(a.status)) await reopenCase(tx, c);
       else await tx.query('UPDATE cases SET last_search_at = NULL WHERE id = $1', [caseId]);
@@ -180,8 +252,9 @@ async function handleBreach(caseId) {
     await escalate(caseId, { trigger: 'eta_breach_2', reason: `ETA breached ${breachNo} times` });
   } else if (action === 'reassign') {
     await tryAssign(caseId).catch((e) => log.warn('[journey] reassign tryAssign failed', e.message));
-    const p = await promiseEta(caseId, { reason: 'reassigned', force: true });
-    await pushToCustomer(caseId, 'ETA_BREACH', { etaMinutes: p?.promisedEtaMin ?? null, reassigned: true });
+    await promiseEta(caseId, { reason: 'reassigned', force: true }); // internal search SLA for the next partner
+    // No number yet: the new partner gives their ETA on acceptance and the customer gets a status call with it.
+    await pushToCustomer(caseId, 'ETA_BREACH', { etaMinutes: null, reassigned: true });
   } else if (action === 'keep') {
     const c = await db.one('SELECT promised_eta_min FROM cases WHERE id = $1', [caseId]);
     await pushToCustomer(caseId, 'ETA_BREACH', { etaMinutes: c?.promised_eta_min ?? null, reassigned: false });
@@ -191,6 +264,8 @@ async function handleBreach(caseId) {
 /** Called from the dispatch sweeper. Only journey-managed cases (base_eta_min set) are touched. */
 export async function sweepJourney() {
   if (!J().enabled) return;
+  await sweepVendorEta().catch((e) => log.error('[journey] vendor ETA sweep failed', e));
+  await expireRings().catch((e) => log.warn('[journey] ring expiry failed', e.message));
   const due = await db.many(
     `SELECT id FROM cases WHERE owner = 'bot' AND promised_by IS NOT NULL AND promised_by < now()
         AND status = ANY($1::text[]) ORDER BY promised_by LIMIT 25`,
@@ -523,7 +598,8 @@ const STATE_LABEL = {
 export function caseState(c) {
   const live = c.eta_min ?? null;
   const left = minsUntil(c.promised_by);
-  const eta = ['dispatched', 'enroute'].includes(c.status) && live != null ? live : left ?? c.promised_eta_min ?? null;
+  // Vendor-led ETA: no customer-facing number until a partner has accepted and given theirs (+ buffer).
+  const eta = c.status === 'searching' ? null : ['dispatched', 'enroute'].includes(c.status) && live != null ? live : left ?? c.promised_eta_min ?? null;
   const v = c.vehicle_row || {};
   return {
     caseId: c.id, state: c.status, stateLabel: STATE_LABEL[c.status] || { en: c.status, hi: c.status },
@@ -544,8 +620,8 @@ export function openingFor(first, s) {
   switch (s.state) {
     case 'searching':
       return {
-        en: `${n.en}your request ${s.caseId} is active — I'm assigning the nearest partner${eta != null ? `, expected in about ${eta} minutes` : ''}. How else can I help?`,
-        hi: `${n.hi}आपका केस ${s.caseId} चल रहा है — मैं नज़दीकी पार्टनर असाइन कर रही हूँ${eta != null ? `, लगभग ${eta} मिनट में पहुँचने की उम्मीद है` : ''}। बताइए, मैं और क्या मदद कर सकती हूँ?`,
+        en: `${n.en}your request ${s.caseId} is active. I'm confirming the nearest partner, and I'll call you with their arrival time as soon as they confirm. What else can I help with?`,
+        hi: `${n.hi}आपका केस ${s.caseId} चल रहा है। मैं नज़दीकी पार्टनर कन्फ़र्म कर रही हूँ — कन्फ़र्म होते ही आपको कॉल करके पहुँचने का समय बताऊँगी। और क्या मदद करूँ?`,
       };
     case 'assigned':
     case 'dispatched':

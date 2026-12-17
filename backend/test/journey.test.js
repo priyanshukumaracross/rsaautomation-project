@@ -172,7 +172,7 @@ test('voice: verification fails twice → escalation task with the phone number'
   assert.deepEqual(t, { trigger: 'verification_failed', phone: '9000000001' });
 });
 
-test('voice: link location → read-back → case with promised ETA (idempotent per call)', async () => {
+test('voice: link location → read-back → case, no ETA promised at registration (idempotent per call)', async () => {
   await db.query(`UPDATE cases SET status = 'cancelled' WHERE vehicle_id = $1 AND status NOT IN ('completed','cancelled')`, [vehicleId]);
   const conv = 'test-conv-create';
   assert.equal((await voice.runTool('verify_policy', { caller_id: '9999999999', conversation_id: conv })).match, true);
@@ -187,7 +187,9 @@ test('voice: link location → read-back → case with promised ETA (idempotent 
   const args = { caller_id: '9999999999', conversation_id: conv, vehicle_registration: veh.reg, service: 'BATTERY', summary: 'Car will not start', movable: 'no', safe: 'no', language: 'hi' };
   const r = await voice.runTool('create_case', args);
   assert.equal(r.created, true, JSON.stringify(r));
-  assert.ok(r.eta_minutes > 0);
+  assert.equal(r.eta_minutes, null, 'vendor-led ETA: no arrival time at registration');
+  assert.match(r.say_hint, /call them back/);
+  assert.match(r.say_hint, /Do NOT give an arrival time/);
   const again = await voice.runTool('create_case', args);
   assert.equal(again.case_id, r.case_id, 'same call → same case');
   const c = await db.one('SELECT source, whatsapp, language, safety, intake FROM cases WHERE id = $1', [r.case_id]);
@@ -290,4 +292,137 @@ test('interaction meta merges as an object even when a write has no meta', async
   await journey.logInteraction({ extId: 'el:meta_test', phone: '9999999999', channel: 'voice', meta: { b: 2 } });
   const r = await db.one(`SELECT meta FROM interactions WHERE ext_id = 'el:meta_test'`);
   assert.deepEqual(r.meta, { a: 1, b: 2 });
+});
+
+/* ---------------- Vendor-led ETA journey ---------------- */
+const until = async (fn, ms = 3000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) return null;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+};
+
+async function offeredCase(vendorId = 'VND-1042') {
+  const id = await newCase();
+  await journey.promiseEta(id);
+  await db.query(`UPDATE assignments SET status = 'revoked', ended_at = now() WHERE case_id = $1 AND status IN ('offered','accepted','active')`, [id]);
+  await db.query(`UPDATE cases SET status = 'searching', vendor_id = NULL WHERE id = $1`, [id]);
+  const a = await db.one(
+    `INSERT INTO assignments (case_id, vendor_id, status, accept_deadline, distance_km, source) VALUES ($1, $2, 'offered', now() + interval '60 seconds', 3.2, 'crm') RETURNING id`,
+    [id, vendorId],
+  );
+  return { id, aid: a.id };
+}
+
+async function withWebVoice(fn) {
+  const v = config.voice;
+  const saved = { apiKey: v.apiKey, agentId: v.agentId, vendorAgentId: v.vendorAgentId, phoneNumberId: v.phoneNumberId };
+  const realFetch = globalThis.fetch;
+  Object.assign(v, { apiKey: 'k_test', agentId: 'agent_c', vendorAgentId: 'agent_v', phoneNumberId: '' });
+  globalThis.fetch = async (url, o) => (String(url).includes('/v1/convai/conversation/token') ? new Response(JSON.stringify({ token: 'tok' }), { status: 200 }) : realFetch(url, o));
+  try {
+    voice.wireVoice();
+    return await fn();
+  } finally {
+    Object.assign(v, saved);
+    globalThis.fetch = realFetch;
+  }
+}
+
+const ringFor = (id, audience, purpose) =>
+  until(() => db.one(`SELECT * FROM voice_rings WHERE case_id = $1 AND audience = $2 AND purpose = $3 AND status = 'ringing' ORDER BY id DESC LIMIT 1`, [id, audience, purpose]));
+
+test('vendor-led ETA: partner ETA + 10 → customer call; ETA missed → partner check → revised ETA → customer call; 2nd miss → human', async () => {
+  await withWebVoice(async () => {
+    const { id } = await offeredCase();
+    // Step 2 — the partner accepts with their own ETA.
+    await cases.acceptCase('VND-1042', id, { etaMin: 20 });
+    let c = await db.one('SELECT * FROM cases WHERE id = $1', [id]);
+    assert.equal(c.vendor_eta_min, 20);
+    assert.equal(c.promised_eta_min, 20 + config.journey.customerBufferMin, 'customer told vendor ETA + buffer');
+    const promisedIn = (new Date(c.promised_by) - Date.now()) / 60000;
+    assert.ok(promisedIn > 29 && promisedIn <= 30, 'promise clock restarts at acceptance');
+
+    // Step 3 — the customer's chat app rings; answering opens with the partner + ETA.
+    const cr = await ringFor(id, 'customer', 'status_update');
+    assert.ok(cr, 'customer status call rings');
+    assert.equal(String(cr.recipient), String(customerId));
+    const cs = await voice.startCustomerWebCall(customerId, { ringId: cr.id });
+    assert.equal(cs.dynamicVariables.call_purpose, 'status_update');
+    assert.match(cs.dynamicVariables.first_message, /(29|30) (मिनट|minutes)/);
+    assert.equal(voice.readSession(cs.dynamicVariables.session_key).cs, id);
+    await assert.rejects(voice.startCustomerWebCall(customerId, { ringId: cr.id }), /call has ended/, 'a ring is answered once');
+
+    // The partner's ETA passes without "Reached" → arrival-check call to the partner.
+    await db.query(`UPDATE cases SET vendor_eta_by = now() - interval '1 minute' WHERE id = $1`, [id]);
+    await journey.sweepJourney();
+    const vr = await ringFor(id, 'vendor', 'eta_check');
+    assert.ok(vr, 'partner arrival check rings');
+    await assert.rejects(voice.startVendorWebCall('VND-2087', id, { ringId: vr.id }), /call has ended/, 'only the partner it rang');
+    const vs = await voice.startVendorWebCall('VND-1042', id, { ringId: vr.id });
+    assert.equal(vs.dynamicVariables.call_purpose, 'eta_check');
+    assert.match(vs.dynamicVariables.first_message, /20 minute/);
+    assert.match(vs.dynamicVariables.eta_info, /20 minutes/);
+
+    // Partner gives a revised ETA → customer promise = revised + buffer, and the customer is rung again.
+    const up = await voice.runTool('vendor_eta_update', { session_key: vs.dynamicVariables.session_key, conversation_id: 'conv_eta_1', status: 'on_the_way', eta_minutes: 8 });
+    assert.equal(up.ok, true, JSON.stringify(up));
+    c = await db.one('SELECT * FROM cases WHERE id = $1', [id]);
+    assert.equal(c.vendor_eta_min, 8);
+    assert.equal(c.promised_eta_min, 8 + config.journey.customerBufferMin);
+    assert.equal(c.owner, 'bot');
+    assert.equal(c.breach_count, 0, 'a revised ETA before the customer promise passes is not a breach');
+    const cr2 = await ringFor(id, 'customer', 'eta_revised');
+    assert.ok(cr2, 'customer gets the revised ETA by call');
+    const cs2 = await voice.startCustomerWebCall(customerId, { ringId: cr2.id });
+    assert.match(cs2.dynamicVariables.first_message, /(माफ़ी|sorry)/);
+    assert.match(cs2.dynamicVariables.first_message, /(17|18) (मिनट|minutes)/);
+
+    // Second miss → a senior colleague (no more automatic calls).
+    await db.query(`UPDATE cases SET vendor_eta_by = now() - interval '1 minute' WHERE id = $1`, [id]);
+    await journey.sweepJourney();
+    c = await db.one('SELECT owner, ai_summary FROM cases WHERE id = $1', [id]);
+    assert.equal(c.owner, 'human');
+    assert.equal(c.ai_summary?.trigger, 'eta_breach_2');
+    const types = (await db.many('SELECT type FROM case_events WHERE case_id = $1', [id])).map((r) => r.type);
+    for (const t of ['eta.vendor', 'eta.vendor_missed']) assert.ok(types.includes(t), `audit has ${t}`);
+  });
+});
+
+test('vendor-led ETA: voice accept needs an ETA; "cannot come" on the arrival check reassigns', async () => {
+  await withWebVoice(async () => {
+    const { id, aid } = await offeredCase();
+    const s = await voice.startVendorWebCall('VND-1042', id);
+    assert.ok(s.dynamicVariables.first_message.includes('naya case'));
+    const noEta = await voice.runTool('vendor_decision', { session_key: s.dynamicVariables.session_key, conversation_id: 'conv_v2', accept: true });
+    assert.equal(noEta.ok, false);
+    assert.equal(noEta.need, 'eta_minutes');
+    assert.equal((await db.one('SELECT status FROM assignments WHERE id = $1', [aid])).status, 'offered', 'nothing recorded without an ETA');
+    const ok = await voice.runTool('vendor_decision', { session_key: s.dynamicVariables.session_key, conversation_id: 'conv_v2', accept: true, eta_minutes: 25 });
+    assert.equal(ok.accepted, true);
+    assert.equal((await db.one('SELECT promised_eta_min FROM cases WHERE id = $1', [id])).promised_eta_min, 25 + config.journey.customerBufferMin);
+
+    await db.query(`UPDATE cases SET vendor_eta_by = now() - interval '1 minute' WHERE id = $1`, [id]);
+    await journey.sweepJourney();
+    const vr = await ringFor(id, 'vendor', 'eta_check');
+    const vs = await voice.startVendorWebCall('VND-1042', id, { ringId: vr.id });
+    const r = await voice.runTool('vendor_eta_update', { session_key: vs.dynamicVariables.session_key, conversation_id: 'conv_v3', status: 'cannot_come', reason: 'vehicle broke down' });
+    assert.equal(r.reassigned, true);
+    assert.equal((await db.one('SELECT status, reason FROM assignments WHERE id = $1', [aid])).status, 'revoked');
+    const c = await db.one('SELECT breach_count FROM cases WHERE id = $1', [id]);
+    assert.equal(c.breach_count, 1);
+  });
+});
+
+test('vendor-led ETA: tapping Accept without an ETA falls back to the drive estimate', async () => {
+  const { id } = await offeredCase();
+  await cases.acceptCase('VND-1042', id);
+  const c = await db.one('SELECT vendor_eta_min, promised_eta_min FROM cases WHERE id = $1', [id]);
+  assert.ok(c.vendor_eta_min > 0);
+  assert.equal(c.promised_eta_min, c.vendor_eta_min + config.journey.customerBufferMin);
+  const types = (await db.many('SELECT type FROM case_events WHERE case_id = $1', [id])).map((r) => r.type);
+  assert.ok(types.includes('eta.vendor_estimated'));
 });

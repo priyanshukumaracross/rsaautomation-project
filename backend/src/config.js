@@ -52,6 +52,12 @@ export const config = Object.freeze({
     // Customer-facing ETA = system ETA + buffer (internal only; the customer hears one ETA).
     bufferOnSpotMin: int(process.env.ETA_BUFFER_ONSPOT_MIN, 10),
     bufferTowMin: int(process.env.ETA_BUFFER_TOW_MIN, 15),
+    // Vendor-led ETA: the partner gives an ETA on acceptance; the customer is told that ETA + this buffer.
+    customerBufferMin: int(process.env.ETA_CUSTOMER_BUFFER_MIN, 10),
+    // Partner misses their ETA → arrival-check call (revised ETA → customer call). After this many checks → human.
+    vendorEtaChecks: int(process.env.VENDOR_ETA_CHECKS, 1),
+    // How long an in-app call keeps ringing before it counts as missed.
+    ringSec: int(process.env.VOICE_RING_SEC, 45),
     // Time to get a partner to accept and set off, added to the drive time when no partner is assigned yet.
     assignAllowanceMin: int(process.env.ETA_ASSIGN_ALLOWANCE_MIN, 5),
     // Used when no partner is in range to estimate from.

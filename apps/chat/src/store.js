@@ -12,6 +12,7 @@ export const useChat = create((set, get) => ({
   loaded: false,
   available: true,
   voice: false, // in-app voice call with the AI agent is set up on the API
+  ring: null, // Across Assist is calling (partner confirmed / revised ETA): { id, caseId, purpose, data, expiresAt }
   typing: false,
   mode: 'bot', // bot | agent
   agentName: null,
@@ -30,7 +31,9 @@ export const useChat = create((set, get) => ({
   },
 
   async load() {
-    const [profile, h, st] = await Promise.all([api.get('/api/customer/me'), api.get('/api/chat/history'), api.get('/api/chat/status').catch(() => ({}))]);
+    const [profile, h, st, rg] = await Promise.all([
+      api.get('/api/customer/me'), api.get('/api/chat/history'), api.get('/api/chat/status').catch(() => ({})), api.get('/api/chat/rings').catch(() => ({})),
+    ]);
     // History from the assistant: 'in' = customer → bot. In this UI the customer's own messages are "out".
     const messages = (h.history || []).map((x) => ({ ...x, direction: x.direction === 'in' ? 'out' : 'in' }));
     const lastAgent = [...messages].reverse().find((m) => m.sender === 'agent');
@@ -41,6 +44,7 @@ export const useChat = create((set, get) => ({
       loaded: true,
       available: h.available !== false,
       voice: !!st.voice,
+      ...(rg.rings?.[0] && !get().ring ? { ring: rg.rings[0] } : {}),
       mode: h.mode || 'bot',
       agentName: h.mode === 'agent' ? lastAgent?.agentName || 'Agent' : null,
     });
@@ -60,6 +64,17 @@ export const useChat = create((set, get) => ({
       typingTimer = setTimeout(() => set({ typing: false }), 1200);
     }
     set(patch);
+  },
+
+  /** Socket: { ring } starts ringing, { cancelled: id } stops it (answered elsewhere, expired, partner arrived). */
+  onRing(m) {
+    if (m?.ring && m.ring.expiresAt > Date.now()) set({ ring: m.ring });
+    else if (m?.cancelled && get().ring?.id === m.cancelled) set({ ring: null });
+  },
+  declineRing() {
+    const r = get().ring;
+    set({ ring: null });
+    if (r) api.post(`/api/chat/rings/${r.id}/decline`, {}).catch(() => {});
   },
 
   setCase(c) {

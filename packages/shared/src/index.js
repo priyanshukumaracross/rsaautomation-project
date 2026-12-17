@@ -286,6 +286,7 @@ export const EVENTS = Object.freeze({
   CRM_VENDOR: 'crm:vendor', // CRM: vendor online / location changed
   CRM_WA: 'crm:wa', // CRM: WhatsApp live-chat conversation / message
   CRM_TASK: 'crm:task', // CRM: human-queue task opened / taken / closed (automation journey)
+  VOICE_RING: 'voice:ring', // customer + vendor: Across Assist is calling (in-app outbound call) — { ring } or { cancelled: id }
   CHAT_MESSAGE: 'chat:message', // customer: message from the AI assistant / agent (in-house chat app)
   SUBSCRIBE_CASE: 'subscribe:case',
   UNSUBSCRIBE_CASE: 'unsubscribe:case',

@@ -307,7 +307,8 @@ async function registerCase(s) {
   s.draft = emptyDraft();
   s.pendingField = null;
   setStage(s, 'idle');
-  await wa.sendText(s.phone, record.etaMinutes ? tt(s, 'caseCreatedEta', { caseId: record.caseId, eta: record.etaMinutes }) : tt(s, 'caseCreated', { caseId: record.caseId }));
+  // Vendor-led ETA: no arrival time at registration — it comes with "partner confirmed" (partner's ETA + buffer).
+  await wa.sendText(s.phone, tt(s, 'caseCreated', { caseId: record.caseId }));
   // One timeline across channels: this chat becomes an interaction on the case.
   crm.logInteraction({
     extId: `chat:${payload.channel}:${s.phone}:${record.caseId}`, caseId: record.caseId, phone: s.phone, channel: s.channel === 'web' ? 'web' : 'whatsapp',

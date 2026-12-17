@@ -296,8 +296,55 @@ function CallSheet({ call, onClose }) {
   );
 }
 
+/** Two short bursts, like a phone ringing (WebAudio; silent if the browser blocks audio). */
+let actx = null;
+function ringTone() {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.5].forEach((st) => {
+      for (let i = 0; i < 8; i++) {
+        const o = actx.createOscillator();
+        const g = actx.createGain();
+        const t = actx.currentTime + st + i * 0.05;
+        o.frequency.value = i % 2 ? 440 : 480;
+        g.gain.setValueAtTime(0.12, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+        o.connect(g).connect(actx.destination);
+        o.start(t);
+        o.stop(t + 0.05);
+      }
+    });
+  } catch {}
+  navigator.vibrate?.([400, 200, 400]);
+}
+
+/** "Across Assist calling…" — the status call after a partner confirms (or revises) their arrival time. */
+function IncomingCall({ ring, onAnswer, onDecline }) {
+  useEffect(() => {
+    ringTone();
+    const i = setInterval(ringTone, 2500);
+    const t = setTimeout(onDecline, Math.max(0, ring.expiresAt - Date.now()));
+    return () => { clearInterval(i); clearTimeout(t); };
+  }, [ring.id]);
+  return (
+    <div className="call" role="alertdialog" aria-modal="true" aria-label="Incoming call from Across Assist">
+      <div className="call-h">
+        <div className="call-av ringing"><img src={logo} alt="" /></div>
+        <div className="call-name">Across Assist</div>
+        <div className="call-st">{ring.purpose === 'eta_revised' ? 'Calling with an updated arrival time…' : 'Calling about your request…'}</div>
+      </div>
+      <div className="call-cap"><p className="call-hint">{ring.data?.partner ? `${ring.data.partner} · ` : ''}{ring.data?.etaMin ? `about ${ring.data.etaMin} min` : ''}</p></div>
+      <div className="call-b">
+        <button className="call-btn end" onClick={onDecline} aria-label="Decline"><I n="phone" s={28} /></button>
+        <button className="call-btn answer" onClick={onAnswer} aria-label="Answer"><I n="phone" s={28} /></button>
+      </div>
+      <p className="call-note">Declining is fine — the same update is in this chat.</p>
+    </div>
+  );
+}
+
 function Chat() {
-  const { me, messages, typing, mode, agentName, activeCase, connected, available, voice, error } = useChat();
+  const { me, messages, typing, mode, agentName, activeCase, connected, available, voice, error, ring } = useChat();
   const { sendText, sendReply, sendLocation, set, logout } = useChat.getState();
   const [text, setText] = useState('');
   const [list, setList] = useState(null);
@@ -307,7 +354,14 @@ function Chat() {
   const end = useRef(null);
   const ta = useRef(null);
   const [calling, setCalling] = useState(false);
-  const call = useVoiceCall(useCallback(async () => api.post('/api/chat/voice-call', (await quickPosition()) || {}), []));
+  const call = useVoiceCall(useCallback(async (args) => api.post('/api/chat/voice-call', args?.ringId ? { ringId: args.ringId } : (await quickPosition()) || {}), []));
+  const answerRing = () => {
+    const r = useChat.getState().ring;
+    useChat.getState().set({ ring: null });
+    setMenu(false);
+    setCalling(true);
+    call.start({ ringId: r.id });
+  };
   const startCall = () => {
     setMenu(false);
     setCalling(true);
@@ -416,6 +470,7 @@ function Chat() {
 
       {list && <ListSheet list={list} onClose={() => setList(null)} onPick={(id, t) => { setList(null); sendReply(id, t); }} />}
       {calling && <CallSheet call={call} onClose={closeCall} />}
+      {!calling && ring && <IncomingCall ring={ring} onAnswer={answerRing} onDecline={() => useChat.getState().declineRing()} />}
     </div>
   );
 }
@@ -442,6 +497,7 @@ export default function App() {
     so.on('connect_error', (e) => e.message === 'unauthorized' && useChat.getState().logout());
     so.on(EVENTS.CHAT_MESSAGE, (m) => useChat.getState().receive(m));
     so.on(EVENTS.CASE_UPDATE, (c) => useChat.getState().setCase(c));
+    so.on(EVENTS.VOICE_RING, (m) => useChat.getState().onRing(m));
     return () => so.disconnect();
   }, [token]);
 

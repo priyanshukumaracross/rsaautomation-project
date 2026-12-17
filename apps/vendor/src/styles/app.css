@@ -73,3 +73,7 @@ html { height: 100dvh; }
 .incall-btn:disabled{opacity:.45}
 .incall-note{color:#7F8AA0;margin:14px 0 0}
 @media (prefers-reduced-motion:reduce){.incall-av.ring,.incall-btn.answer{animation:none}}
+
+/* Accept → pick your ETA */
+.eta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.eta-grid .btn{min-height:52px;font-weight:700}

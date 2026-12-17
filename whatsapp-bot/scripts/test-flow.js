@@ -341,7 +341,7 @@ await say(RAHUL, 'small accident near the toll, car damaged');
 for (let i = 0; i < 4 && sess(RAHUL).pendingField !== 'injuries' && sess(RAHUL).stage === 'await_field'; i++) await tap(RAHUL, (last(RAHUL).buttons || last(RAHUL).rows)[0].id);
 assert.equal(sess(RAHUL).pendingField, 'injuries');
 await tap(RAHUL, 'ANS:injuries:no_injury');
-assert.match(last(RAHUL).text, /relieved to hear that everyone is safe/);
+assert.match(last(RAHUL).text, /Good to know everyone is safe/);
 assert.equal(sess(RAHUL).mode, 'bot');
 fresh(); // step 3: not at a safe spot → hazard advice before the next question
 await say(RAHUL, 'my car broke down');

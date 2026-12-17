@@ -18,6 +18,7 @@ import { coverageFor } from './planService.js';
 import { ensureCoords, nearestWorkshop } from './geoService.js';
 import * as payments from './paymentService.js';
 import { tryAssign, reopenCase, findCandidates, offerInTx, kick } from './dispatchEngine.js';
+import { setVendorEta } from './journeyService.js';
 import { srn } from '../lib/ids.js';
 import { badRequest, conflict, notFound, forbidden } from '../lib/errors.js';
 
@@ -225,7 +226,11 @@ export async function listVendorCases(vendorId, { sinceDays = 30 } = {}) {
   return rows.map((r) => toVendorCase(r, r.case_row));
 }
 
-export async function acceptCase(vendorId, caseId) {
+/**
+ * @param {{ etaMin?: number }} opts  the partner's own ETA in minutes (Vendor App picker / voice). Without one (old app
+ *   versions) the drive-time estimate for the offer distance is used. The customer is told this + the buffer.
+ */
+export async function acceptCase(vendorId, caseId, { etaMin = null, actor = null } = {}) {
   let expired = false;
   await withOutbox(async (tx, ob) => {
     const a = await lockAssignment(tx, vendorId, caseId, ['offered']);
@@ -244,7 +249,10 @@ export async function acceptCase(vendorId, caseId) {
     await tx.query(`UPDATE cases SET status = 'assigned', vendor_id = $2, needs_attention = false, delayed = false, updated_at = now(), ${setTime('assigned')} WHERE id = $1`, [caseId, vendorId]);
     const took = new Date(upd.accepted_at) - new Date(upd.offered_at);
     await ob.event(tx, { caseId, vendorId, type: 'case.accepted', actor: ACTOR.vendor(vendorId), detail: `in ${fmtDur(took)} · dispatch SLA ${fmtWindow(config.engine.dispatchMs)} started`, tone: 'g' });
-    await ob.notify(tx, { audience: 'customer', recipient: c.customer_id, caseId, title: 'Partner assigned', body: `${vendor.org} will help you.` });
+    const given = Number.isFinite(Number(etaMin)) && Number(etaMin) > 0;
+    const eta = await setVendorEta(tx, ob, caseId, given ? Number(etaMin) : etaMinutes(Number(a.distance_km) || 5), { reason: 'accepted', actor: actor || ACTOR.vendor(vendorId) });
+    if (!given) await ob.event(tx, { caseId, vendorId, type: 'eta.vendor_estimated', detail: `No ETA given on acceptance — used the ${a.distance_km ?? '?'} km drive estimate`, tone: 'o' });
+    await ob.notify(tx, { audience: 'customer', recipient: c.customer_id, caseId, title: 'Partner assigned', body: `${vendor.org} will reach you in about ${eta.promisedEtaMin} minutes.` });
     ob.touchCase(caseId);
     ob.touchVendor(vendorId);
   });

@@ -93,7 +93,8 @@ const CUSTOMER_TOOLS = [
   tool('flag_safety', 'Customer is not at a safe place: Priority: Safety, a colleague is alerted in parallel. Continue the call.', { case_id: str('Case id if any'), reason: str('What makes it unsafe') }),
 ];
 const VENDOR_TOOLS = [
-  { ...tool('vendor_decision', 'Record the partner\'s answer to the job offer.', { assignment_id: str('Assignment id ({{assignment_id}})'), accept: bool('Partner accepts'), eta_minutes: num('Minutes to reach the customer'), reason: str('Reason if declined') }, WEB ? ['accept'] : ['assignment_id', 'accept']) },
+  { ...tool('vendor_decision', 'Record the partner\'s answer to the job offer. On accept, eta_minutes (the partner\'s own arrival time) is required.', { assignment_id: str('Assignment id ({{assignment_id}})'), accept: bool('Partner accepts'), eta_minutes: num('Minutes the partner says they need to reach the customer (required when accept is true)'), reason: str('Reason if declined') }, WEB ? ['accept'] : ['assignment_id', 'accept']) },
+  { ...tool('vendor_eta_update', 'Arrival-check call (call_purpose eta_check): record whether the partner has reached, their revised ETA, or that they cannot come.', { case_id: str('Request id ({{case_id}})'), status: str('One of: reached, on_the_way, cannot_come'), eta_minutes: num('More minutes needed to reach the customer (required for on_the_way)'), reason: str('Why they are late / cannot come, in a few words') }, WEB ? ['status'] : ['case_id', 'status']) },
 ];
 
 const builtIns = (transfer) => ({
@@ -137,7 +138,8 @@ const CUSTOMER_PLACEHOLDERS = {
   language: 'en', channel: WEB ? 'web' : 'phone', session_key: 'test',
 };
 const VENDOR_PLACEHOLDERS = {
-  call_purpose: 'vendor_offer', persona_name: 'Neha', partner_name: 'Test Towing', case_id: 'C-TEST', assignment_id: '0', service: 'Flat tyre',
+  call_purpose: 'vendor_offer', persona_name: 'Neha', partner_name: 'Test Towing', eta_info: '',
+  first_message: 'Namaste, Across Assist se Neha bol rahi hoon. Aapke liye ek naya case hai — Flat tyre, Sohna Road, Gurugram ke paas. Kya aap le sakte hain?', case_id: 'C-TEST', assignment_id: '0', service: 'Flat tyre',
   vehicle: 'Maruti Swift', area: 'Sohna Road, Gurugram', distance_km: '4.2', accept_window_secs: '90', channel: WEB ? 'web' : 'phone', session_key: 'test',
   problem: 'Rear left tyre punctured, no working spare',
   case_details: "Service needed: Flat tyre support (on-the-spot help)\nProblem in the customer's words: Rear left tyre punctured, no working spare\nVehicle: White Maruti Swift (2021) · 4 Wheeler · Petrol · registration HR 26 AB 1234\nBreakdown location: Sohna Road, near Subhash Chowk, Gurugram · about 4.2 km from the partner\nCustomer: Test (mobile number is shown in the app after accepting)\nPayout for this job: ₹450 · covered by the customer's plan",
@@ -217,7 +219,8 @@ const customer = only === 'vendor' ? { agent_id: '(unchanged)' } : await upsertA
 }));
 const vendor = only === 'customer' ? { agent_id: '(unchanged)' } : await upsertAgent(agentBody({
   name: 'Across Assist — Partner offers', prompt: read('vendor-agent-prompt.md'), toolIds: ids.vendor, transfer: false, placeholders: VENDOR_PLACEHOLDERS,
-  firstMessage: 'Namaste, Across Assist se {{persona_name}} bol rahi hoon. Aapke liye ek naya case hai — {{service}}, {{area}} ke paas. Kya aap le sakte hain?',
+  // The API writes the opening line into {{first_message}}: a new offer, or the arrival check after a missed ETA.
+  firstMessage: '{{first_message}}',
 }));
 
 console.log(`\n${apply ? 'Created' : 'DRY RUN — nothing was created. Re-run with --apply.'}`);

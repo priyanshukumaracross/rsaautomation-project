@@ -162,3 +162,8 @@ input, textarea { font: inherit; color: inherit; }
 .call-btn.end { background: var(--bad); }
 .call-btn.end svg { transform: rotate(135deg); }
 @media (prefers-reduced-motion: reduce) { .call-av.talk { animation: none; outline: 3px solid var(--acc); } }
+
+/* Incoming call (status update from Across Assist) */
+.call-btn.answer { background: #1DAA61; }
+.call-av.ringing { animation: pulse 1.2s infinite; }
+.call-note { text-align: center; font-size: 12px; opacity: .7; margin: 14px 0 0; }

@@ -15,6 +15,8 @@ import * as cases from './caseService.js';
 import * as journey from './journeyService.js';
 import { findCustomerByPhone, issueForService, callBot, botConfigured } from './botService.js';
 import { loadCase } from './broadcast.js';
+import { withOutbox } from './outbox.js';
+import * as rings from './ringService.js';
 import { on } from './eventBus.js';
 import { log } from '../lib/logger.js';
 import { HttpError } from '../lib/errors.js';
@@ -87,11 +89,12 @@ async function conversationToken(agentId, participant) {
  * Customer taps "Call" in the chat app. Optional browser GPS is captured up front as an already-received location
  * request, so the agent only reads it back ("I can see you're near … — is that right?").
  */
-export async function startCustomerWebCall(customerId, { lat, lng, accuracy } = {}) {
+export async function startCustomerWebCall(customerId, { lat, lng, accuracy, ringId = null } = {}) {
   if (!webCallsReady('customer')) throw new HttpError(503, 'voice_not_configured', 'Voice calls are not set up yet.');
   const cu = await db.one('SELECT id, mobile FROM customers WHERE id = $1', [Number(customerId)]);
   if (!cu) throw new HttpError(404, 'not_found', 'Account not found.');
   const phone = normalizeMobile(cu.mobile);
+  if (ringId != null) return answerCustomerRing(cu, phone, ringId);
   let lt = null;
   if (Number.isFinite(lat) && Number.isFinite(lng)) {
     try {
@@ -114,6 +117,45 @@ export async function startCustomerWebCall(customerId, { lat, lng, accuracy } = 
   return { conversationToken: token, connectionType: 'webrtc', dynamicVariables: vars };
 }
 
+/** Customer answers "Across Assist calling…" in the chat app: the agent opens with the update itself. */
+async function answerCustomerRing(cu, phone, ringId) {
+  const r = await rings.claimRing(ringId, 'customer', cu.id);
+  if (!r) throw new HttpError(409, 'call_over', 'This call has ended. Your update is in the chat.');
+  const init = await initiationFor(phone, { purpose: r.purpose });
+  const upd = await customerUpdate(r.caseId, r.purpose);
+  if (!upd) throw new HttpError(409, 'call_over', 'This call has ended. Your update is in the chat.');
+  const vars = { ...init.dynamic_variables, call_purpose: r.purpose, first_message: upd.first, language: upd.lang, channel: 'web' };
+  vars.session_key = signSession({ k: 'c', phone, cid: Number(cu.id), cs: r.caseId });
+  const token = await conversationToken(V().agentId, `customer-${cu.id}`);
+  log.info(`[voice] customer answered ${r.purpose} call · case ${r.caseId}`);
+  return { conversationToken: token, connectionType: 'webrtc', dynamicVariables: vars };
+}
+
+/**
+ * What the outbound status call says first: partner confirmed + ETA (vendor ETA + buffer), or "running late" + the
+ * revised ETA. Minutes are counted from now, so a late answer still hears the right time.
+ */
+async function customerUpdate(caseId, purpose) {
+  const c = await loadCase(caseId);
+  if (!c || !['assigned', 'dispatched', 'enroute'].includes(c.status)) return null;
+  const lang = c.language === 'en' ? 'en' : 'hi';
+  const g = greetingIST();
+  const persona = V().personaName;
+  const first = String(c.customer_row?.first_name || '').trim().split(/\s+/)[0];
+  const left = c.promised_by ? Math.max(1, Math.round((new Date(c.promised_by).getTime() - Date.now()) / 60000)) : c.promised_eta_min;
+  const org = c.vendor_row?.org || null;
+  const hi = `${g.hi}${first ? ` ${first} जी` : ''}, मैं ${persona}, Across Assist से।`;
+  const en = `${g.en}${first ? ` ${first}` : ''}, this is ${persona} from Across Assist.`;
+  const text = purpose === 'eta_revised'
+    ? (lang === 'hi'
+      ? `${hi} ${org || 'हमारे पार्टनर'} को पहुँचने में थोड़ी देर हो रही है, इसके लिए माफ़ी चाहती हूँ। मैंने अभी उनसे बात की है — अब वो लगभग ${left} मिनट में पहुँच जाएँगे। कुछ पूछना हो तो बताइए।`
+      : `${en} ${org || 'Our partner'} is running a little late, and I'm sorry about that. I've just spoken to them — they'll reach you in about ${left} minutes. Is there anything you'd like to ask?`)
+    : (lang === 'hi'
+      ? `${hi} आपकी request के लिए ${org || 'हमारे पार्टनर'} कन्फ़र्म हो गए हैं, और लगभग ${left} मिनट में आपके पास पहुँच जाएँगे। ट्रैकिंग लिंक चैट में भेज दिया है। कुछ पूछना हो तो बताइए।`
+      : `${en} ${org || 'Our partner'} has confirmed your request and will reach you in about ${left} minutes. The tracking link is in your chat. Is there anything you'd like to ask?`);
+  return { first: text, lang, etaMin: left, partner: org };
+}
+
 /* Everything the partner may ask about, in one place for the agent. The customer's number is NOT included —
  * like the app, it is shared after acceptance. */
 const placeOf = (loc) => [loc?.line1, loc?.landmark ? `near ${loc.landmark}` : null, loc?.line2, loc?.city].filter(Boolean).join(', ');
@@ -132,26 +174,59 @@ function offerBrief(a) {
     a.tow && a.drop_loc ? `Drop (tow to): ${[a.drop_loc.label, a.drop_loc.line1, a.drop_loc.line2].filter(Boolean).join(', ')}${a.drop_km != null ? ` · about ${a.drop_km} km after pickup` : ''}` : null,
     a.remarks ? `Remarks: ${String(a.remarks).slice(0, 400)}` : null,
     `Customer: ${a.first_name || 'customer'}${a.language ? ` · prefers ${a.language === 'hi' ? 'Hindi' : 'English'}` : ''} (mobile number is shown in the app after accepting)`,
-    a.promised_eta_min ? `Customer has been told help arrives within about ${a.promised_eta_min} minutes.` : null,
+    a.vendor_eta_min ? `Partner's ETA given on acceptance: ${a.vendor_eta_min} minutes (customer was told ${a.promised_eta_min ?? a.vendor_eta_min} minutes).` : null,
     `Payout for this job: ₹${a.payout ?? '—'} · ${a.paid ? 'paid by the customer' : 'covered by the customer\'s plan'}`,
     `Request ${a.case_id || ''} created at ${new Date(a.created_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}`,
   ].filter(Boolean);
   return { problem: String(problem).slice(0, 300), details: lines.join('\n') };
 }
 
-/** Partner taps "Answer by voice" on an open offer in the Vendor App. */
-export async function startVendorWebCall(vendorId, caseId) {
-  if (!webCallsReady('vendor')) throw new HttpError(503, 'voice_not_configured', 'Voice offers are not set up yet.');
-  const a = await db.one(
-    `SELECT a.id, a.distance_km, a.drop_km, a.payout, a.accept_deadline, vd.id AS vendor_id, vd.mobile, vd.org,
+const VENDOR_CASE_SQL = (where) => `SELECT a.id, a.distance_km, a.drop_km, a.payout, a.accept_deadline, vd.id AS vendor_id, vd.mobile, vd.org,
             c.issue, c.service, c.tow, c.paid, c.incident, c.drop_loc, c.description, c.remarks, c.intake, c.safety,
-            c.promised_eta_min, c.language, c.created_at, cu.first_name,
+            c.promised_eta_min, c.promised_by, c.vendor_eta_min, c.status AS case_status, c.updated_at, c.language, c.created_at, cu.first_name,
             v.make, v.model, v.reg, v.type AS vtype, v.fuel, v.color, v.year
        FROM assignments a JOIN vendors vd ON vd.id = a.vendor_id JOIN cases c ON c.id = a.case_id
        JOIN vehicles v ON v.id = c.vehicle_id JOIN customers cu ON cu.id = c.customer_id
-      WHERE a.case_id = $1 AND a.vendor_id = $2 AND a.status = 'offered' ORDER BY a.id DESC LIMIT 1`,
-    [caseId, String(vendorId)],
-  );
+      WHERE a.case_id = $1 AND a.vendor_id = $2 AND ${where} ORDER BY a.id DESC LIMIT 1`;
+const clockIST = (t) => new Date(t).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+
+/** Variables for the partner arrival-check call (their ETA has passed, "Reached" not tapped yet). */
+async function etaCheckVars(caseId, vendorId, { channel = 'web' } = {}) {
+  const a = await db.one(VENDOR_CASE_SQL(`a.status IN ('accepted','active') AND c.status IN ('assigned','dispatched','enroute')`), [caseId, String(vendorId)]);
+  if (!a) return null;
+  a.case_id = caseId;
+  const brief = offerBrief(a);
+  const persona = V().personaName;
+  const service = ISSUES[a.issue]?.t || a.issue;
+  const custLeft = a.promised_by ? Math.round((new Date(a.promised_by).getTime() - Date.now()) / 60000) : null;
+  const etaInfo = [
+    `The partner said they would reach in ${a.vendor_eta_min ?? '?'} minutes; that time has passed and the app does not show "Reached" yet (status: ${a.case_status}).`,
+    custLeft != null ? (custLeft > 0 ? `The customer was promised arrival within the next ${custLeft} minutes.` : 'The customer\'s promised time has already passed.') : null,
+  ].filter(Boolean).join(' ');
+  return {
+    call_purpose: 'eta_check', persona_name: persona, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
+    service, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''), accept_window_secs: '', channel,
+    problem: brief.problem, case_details: brief.details, eta_info: etaInfo,
+    first_message: `Namaste, Across Assist se ${persona} bol rahi hoon — ${a.make} ${a.model} ke ${service} case ke baare mein. Aapne ${a.vendor_eta_min ?? 'kuch'} minute bataye the, wo time ho gaya hai. Kya aap customer ke paas pahunch gaye hain?`,
+    session_key: channel === 'web' ? signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), cs: caseId }) : '',
+  };
+}
+
+const offerFirstMessage = (service, area) => `Namaste, Across Assist se ${V().personaName} bol rahi hoon. Aapke liye ek naya case hai — ${service}${area ? `, ${area} ke paas` : ''}. Kya aap le sakte hain?`;
+
+/** Partner taps "Answer by voice" on an open offer, or answers an arrival-check ring, in the Vendor App. */
+export async function startVendorWebCall(vendorId, caseId, { ringId = null } = {}) {
+  if (!webCallsReady('vendor')) throw new HttpError(503, 'voice_not_configured', 'Voice offers are not set up yet.');
+  if (ringId != null) {
+    const r = await rings.claimRing(ringId, 'vendor', vendorId);
+    if (!r || r.caseId !== caseId) throw new HttpError(409, 'call_over', 'This call has ended.');
+    const vars = await etaCheckVars(caseId, vendorId);
+    if (!vars) throw new HttpError(409, 'call_over', 'This case has moved on — no update needed.');
+    const token = await conversationToken(V().vendorAgentId, `vendor-${vendorId}`);
+    log.info(`[voice] vendor answered arrival check · case ${caseId}`);
+    return { conversationToken: token, connectionType: 'webrtc', dynamicVariables: vars, purpose: 'eta_check' };
+  }
+  const a = await db.one(VENDOR_CASE_SQL(`a.status = 'offered'`), [caseId, String(vendorId)]);
   if (a) a.case_id = caseId;
   if (!a) throw new HttpError(409, 'offer_closed', 'This offer is no longer open.');
   // A spoken answer needs more than the 30 s tap window (mic permission, connect, hearing the case read out):
@@ -169,7 +244,7 @@ export async function startVendorWebCall(vendorId, caseId) {
     call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
     service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''),
     accept_window_secs: String(secs), channel: 'web',
-    problem: brief.problem, case_details: brief.details,
+    problem: brief.problem, case_details: brief.details, eta_info: '', first_message: offerFirstMessage(ISSUES[a.issue]?.t || a.issue, placeOf(a.incident)),
     session_key: signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), aid: Number(a.id) }),
   };
   const token = await conversationToken(V().vendorAgentId, `vendor-${a.vendor_id}`);
@@ -377,12 +452,12 @@ const TOOLS = {
     st.caseId = caseId;
     await db.query('UPDATE cases SET language = $2 WHERE id = $1', [caseId, p.language === 'en' ? 'en' : 'hi']);
     await db.query(`UPDATE location_requests SET case_id = $2 WHERE token = $1`, [token, caseId]);
-    const promise = await journey.promiseEta(caseId);
+    await journey.promiseEta(caseId); // internal search SLA only — the customer hears the partner's ETA on the status call
     if (p.safe === 'no') await journey.flagSafety(caseId, { reason: 'Customer said they are not at a safe place (call)' });
     journey.logInteraction({ extId: extId(p.conversation_id), caseId, phone: p.caller_id, channel: 'voice' }).catch(() => {});
     return {
-      created: true, case_id: caseId, case_id_spoken: caseId.slice(-4).split('').join(' '), eta_minutes: promise?.promisedEtaMin ?? null,
-      say_hint: `Confirm: request registered, number ending ${caseId.slice(-4).split('').join(' ')}; help in about ${promise?.promisedEtaMin ?? 'a few'} minutes; updates and a tracking link on WhatsApp. Close warmly.`,
+      created: true, case_id: caseId, case_id_spoken: caseId.slice(-4).split('').join(' '), eta_minutes: null,
+      say_hint: `Confirm: request registered, number ending ${caseId.slice(-4).split('').join(' ')}. Say you are confirming the nearest partner now and will call them back ${p.session?.k === 'c' ? 'in the app' : 'on this number'} with the partner's arrival time in a few minutes; updates also come in the chat. Do NOT give an arrival time yet. Close calmly.`,
     };
   },
 
@@ -398,7 +473,7 @@ const TOOLS = {
     if (!c) return { found: false };
     const s = journey.caseState(c);
     if (['enroute', 'dispatched', 'assigned'].includes(c.status)) journey.pushToCustomer(id, 'TRACKING_LINK', { trackingUrl: s.trackingUrl }, { evenIfHuman: true }).catch(() => {});
-    return { found: true, case_id: id, state: s.stateLabel.en, partner: s.partner, eta_minutes: s.etaMinutes, breaches: s.breachCount, owner: s.owner, say_hint: s.breachCount ? 'Apologise for the delay first (L-A-S-T), then the fact and the new ETA.' : 'Give the live status and ETA; mention you re-sent the tracking link on WhatsApp.' };
+    return { found: true, case_id: id, state: s.stateLabel.en, partner: s.partner, eta_minutes: s.etaMinutes, breaches: s.breachCount, owner: s.owner, say_hint: c.status === 'searching' ? 'The nearest partner is being confirmed. Do not give a time: say you will call back with the partner\'s arrival time as soon as they confirm.' : s.breachCount ? 'Apologise for the delay first (L-A-S-T), then the fact and the new ETA.' : 'Give the live status and ETA; mention you re-sent the tracking link in the chat.' };
   },
 
   async update_case(p) {
@@ -449,12 +524,40 @@ const TOOLS = {
     if (p.session && a && String(a.vendor_id) !== String(p.session.vid)) return { ok: false, say_hint: 'This offer is no longer open. Say so in one line, thank them, then call end_call.' };
     if (!a || a.status !== 'offered') return { ok: false, say_hint: 'This offer is no longer open (it moved to another partner or timed out). Say so in one line, thank them, then call end_call.' };
     if (p.accept) {
-      await cases.acceptCase(a.vendor_id, a.case_id);
-      if (Number.isFinite(Number(p.eta_minutes))) await db.query('UPDATE cases SET eta_min = COALESCE(eta_min, $2) WHERE id = $1', [a.case_id, Math.round(Number(p.eta_minutes))]);
-      return { ok: true, accepted: true, say_hint: 'Recorded as ACCEPTED. In one or two short sentences: thank them, tell them to enter the driver and vehicle in the Vendor App and dispatch now (the customer\'s number is visible there now). Then say goodbye and immediately call end_call.' };
+      const eta = Number(p.eta_minutes);
+      if (!Number.isFinite(eta) || eta <= 0) return { ok: false, need: 'eta_minutes', say_hint: 'Not recorded yet. Ask how many minutes they need to reach the customer, then call vendor_decision again with eta_minutes.' };
+      await cases.acceptCase(a.vendor_id, a.case_id, { etaMin: eta, actor: 'bot:voice' });
+      return { ok: true, accepted: true, eta_minutes: Math.round(eta), say_hint: `Recorded as ACCEPTED with ${Math.round(eta)} minutes. In one or two short sentences: thank them, tell them to enter the driver and vehicle in the Vendor App and dispatch now (the customer's number is visible there now). Then say goodbye and immediately call end_call.` };
     }
     await cases.rejectCase(a.vendor_id, a.case_id, String(p.reason || 'Declined on call').slice(0, 200));
     return { ok: true, accepted: false, say_hint: 'Recorded as DECLINED. Thank them in one short sentence, say goodbye, then immediately call end_call.' };
+  },
+
+  /** Partner arrival-check call: their ETA has passed. reached | on_the_way (+ eta_minutes) | cannot_come. */
+  async vendor_eta_update(p) {
+    const caseId = p.session?.cs || p.case_id;
+    const c = caseId ? await db.one('SELECT id, vendor_id, status FROM cases WHERE id = $1', [caseId]) : null;
+    if (!c || (p.session && String(c.vendor_id) !== String(p.session.vid))) return { ok: false, say_hint: 'This case is no longer with them. Say so in one line, thank them, then call end_call.' };
+    if (!['assigned', 'dispatched', 'enroute'].includes(c.status)) return { ok: true, already: c.status, say_hint: 'The app already shows the case has moved on (arrived / closed). Thank them in one line, then call end_call.' };
+    const status = String(p.status || '').toLowerCase();
+    const note = (detail) => withOutbox(async (tx, ob) => {
+      await ob.event(tx, { caseId: c.id, vendorId: c.vendor_id, type: 'eta.vendor_check', actor: 'bot:voice', detail });
+      ob.touchCase(c.id);
+    });
+    if (status === 'reached') {
+      await note('Arrival check: partner says they have reached — asked to tap "Reached" in the app');
+      return { ok: true, say_hint: 'Ask them to tap "Reached" in the Vendor App right now, so the customer is told. Thank them in one line, then call end_call.' };
+    }
+    if (status === 'cannot_come') {
+      await note(`Arrival check: partner cannot reach${p.reason ? ` — ${String(p.reason).slice(0, 160)}` : ''}`);
+      await journey.partnerCannotCome(c.id);
+      return { ok: true, reassigned: true, say_hint: 'Recorded: the case goes to another partner now. Thank them in one line, then call end_call.' };
+    }
+    const eta = Number(p.eta_minutes);
+    if (!Number.isFinite(eta) || eta <= 0) return { ok: false, need: 'eta_minutes', say_hint: 'Ask how many more minutes they need to reach the customer, then call vendor_eta_update again.' };
+    if (p.reason) await note(`Arrival check: running late — ${String(p.reason).slice(0, 160)}`);
+    const r = await journey.reviseVendorEta(c.id, eta, { actor: `vendor:${c.vendor_id}` });
+    return { ok: true, revised_eta_minutes: r?.vendorEtaMin ?? Math.round(eta), say_hint: `Recorded: ${r?.vendorEtaMin ?? Math.round(eta)} more minutes; the customer will be updated. Ask them to keep the Vendor App open so tracking works. Thank them in one line, then call end_call.` };
   },
 };
 
@@ -478,7 +581,7 @@ export async function runTool(name, params) {
       journey.logInteraction({ extId: extId(p.conversation_id), phone: sess.phone, channel: 'voice', direction: 'in', meta: { conversationId: p.conversation_id, web: true } }).catch(() => {});
     }
   }
-  if (name === 'vendor_decision' && (!sess || sess.k !== 'v') && !V().phoneNumberId) return { ok: false, error: 'session', say_hint: 'Ask them to answer the offer in the Vendor App.' };
+  if ((name === 'vendor_decision' || name === 'vendor_eta_update') && (!sess || sess.k !== 'v') && !V().phoneNumberId) return { ok: false, error: 'session', say_hint: 'Ask them to answer the offer in the Vendor App.' };
   const started = Date.now();
   try {
     const out = await fn(p);
@@ -531,16 +634,17 @@ export async function onPostCall(evt) {
   const lastUser = [...(d.transcript || [])].reverse().find((x) => x.role === 'user')?.message || '';
   const toolsUsed = new Set((d.transcript || []).flatMap((x) => (x.tool_calls || []).map((tc) => tc.tool_name || tc.name)).filter(Boolean));
   const row = await db.one('SELECT case_id FROM interactions WHERE ext_id = $1', [extId(d.conversation_id)]);
-  const caseId = st.caseId || row?.case_id || null;
+  const caseId = st.caseId || row?.case_id || sess?.cs || null;
   const duration = d.metadata?.call_duration_secs ?? null;
   const term = String(d.metadata?.termination_reason || '');
   const agentEnded = /end_call|agent|transfer/i.test(term) || toolsUsed.has('end_call') || toolsUsed.has('transfer_to_number') || toolsUsed.has('escalate');
-  const vendorCall = purpose === 'vendor_offer' || sess?.k === 'v';
-  const dropped = !vendorCall && !caseId && !agentEnded && !GOODBYE.test(lastUser) && (duration ?? 0) >= 5 && purpose !== 'drop_callback';
+  const vendorCall = ['vendor_offer', 'eta_check'].includes(purpose) || sess?.k === 'v';
+  const statusCall = ['status_update', 'eta_revised'].includes(purpose); // the update was in the first sentence + the chat
+  const dropped = !vendorCall && !statusCall && !caseId && !agentEnded && !GOODBYE.test(lastUser) && (duration ?? 0) >= 5 && purpose !== 'drop_callback';
   const sentiment = DISTRESS.test(userText) ? 'distressed' : ANGRY.test(userText) ? 'angry' : 'calm';
 
   await journey.logInteraction({
-    extId: extId(d.conversation_id), caseId, phone, channel: 'voice', direction: ['drop_callback', 'vendor_offer', 'update'].includes(purpose) ? 'out' : 'in',
+    extId: extId(d.conversation_id), caseId, phone, channel: 'voice', direction: ['drop_callback', 'vendor_offer', 'update', 'status_update', 'eta_revised', 'eta_check'].includes(purpose) ? 'out' : 'in',
     startedAt: d.metadata?.start_time_unix_secs ? new Date(d.metadata.start_time_unix_secs * 1000).toISOString() : null,
     endedAt: new Date().toISOString(), durationSec: duration, transcript, summary: d.analysis?.transcript_summary || null, sentiment,
     intent: purpose, dropFlag: dropped,
@@ -614,7 +718,50 @@ export function wireVoice() {
       dynamicVariables: {
         call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: e.caseId, assignment_id: String(a.id),
         service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: a.incident?.line1 || '', distance_km: String(a.distance_km ?? ''), accept_window_secs: String(secs), channel: 'phone', session_key: '', problem: '', case_details: '',
+        eta_info: '', first_message: offerFirstMessage(ISSUES[a.issue]?.t || a.issue, a.incident?.line1 || ''),
       },
     }).catch((err) => log.warn(`[voice] vendor offer call failed: ${err.message}`));
   });
+
+  // Step 3 — partner gave / revised their ETA → call the customer with it (+ buffer).
+  on('eta.vendor_set', (e) => e.caseId && callCustomerWithEta(e.caseId, e.data?.reason === 'revised' ? 'eta_revised' : 'status_update').catch((err) => log.warn(`[voice] status call ${e.caseId} failed: ${err.message}`)));
+  // Partner's ETA passed without "Reached" → arrival-check call to the partner.
+  on('eta.vendor_missed', (e) => e.caseId && !e.data?.human && callVendorEtaCheck(e.caseId).catch((err) => log.warn(`[voice] arrival check ${e.caseId} failed: ${err.message}`)));
+  // Arrived / closed / reassigned → stop anything still ringing about it.
+  for (const ev of ['vendor.arrived', 'case.closed', 'case.reassigned']) on(ev, (e) => e.caseId && rings.cancelRings(e.caseId).catch(() => {}));
+}
+
+/** Outbound status call to the customer: telephony when a number is set up, else an in-app ring in the chat app. */
+export async function callCustomerWithEta(caseId, purpose) {
+  const c = await db.one(`SELECT c.id, c.customer_id, c.owner, c.status, c.promised_eta_min, c.promised_by, cu.mobile FROM cases c JOIN customers cu ON cu.id = c.customer_id WHERE c.id = $1`, [caseId]);
+  if (!c || c.owner !== 'bot' || !['assigned', 'dispatched', 'enroute'].includes(c.status)) return null;
+  if (purpose === 'eta_revised') {
+    // Chat copy of the revised ETA (the accepted ETA already goes out with "partner assigned").
+    const left = c.promised_by ? Math.max(1, Math.round((new Date(c.promised_by).getTime() - Date.now()) / 60000)) : c.promised_eta_min;
+    journey.pushToCustomer(caseId, 'ETA_BREACH', { etaMinutes: left, reassigned: false }).catch(() => {});
+  }
+  const upd = await customerUpdate(caseId, purpose);
+  if (!upd) return null;
+  if (outboundReady()) {
+    const phone = normalizeMobile(c.mobile);
+    const init = await initiationFor(phone, { purpose });
+    return outboundCall({ agentId: V().agentId, to: phone, dynamicVariables: { ...init.dynamic_variables, call_purpose: purpose, first_message: upd.first, language: upd.lang }, firstMessage: upd.first });
+  }
+  if (!webCallsReady('customer')) return null;
+  return rings.ring({ caseId, audience: 'customer', recipient: c.customer_id, purpose, data: { etaMin: upd.etaMin, partner: upd.partner } });
+}
+
+/** Arrival check: telephony when set up, else the Vendor App rings (longer — the partner is likely driving). */
+export async function callVendorEtaCheck(caseId) {
+  const c = await db.one(`SELECT c.id, c.vendor_id, c.status, c.vendor_eta_min, vd.mobile FROM cases c JOIN vendors vd ON vd.id = c.vendor_id WHERE c.id = $1`, [caseId]);
+  if (!c || !['assigned', 'dispatched', 'enroute'].includes(c.status)) return null;
+  await withOutbox(async (tx, ob) => {
+    await ob.notify(tx, { audience: 'vendor', recipient: c.vendor_id, caseId, kind: 'warn', title: 'Arrival check', body: `Your ETA of ${c.vendor_eta_min ?? '?'} min for ${caseId} has passed. Across Assist is calling — tell us your new ETA.` });
+  }).catch(() => {});
+  if (outboundReady() && V().vendorAgentId) {
+    const vars = await etaCheckVars(caseId, c.vendor_id, { channel: 'phone' });
+    return vars ? outboundCall({ agentId: V().vendorAgentId, to: c.mobile, dynamicVariables: vars, firstMessage: vars.first_message }) : null;
+  }
+  if (!webCallsReady('vendor')) return null;
+  return rings.ring({ caseId, audience: 'vendor', recipient: c.vendor_id, purpose: 'eta_check', data: { vendorEtaMin: c.vendor_eta_min }, ttlSec: 120 });
 }

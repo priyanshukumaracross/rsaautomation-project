@@ -1,11 +1,13 @@
 /**
  * "Across Assist calling…" — every new offer rings like a phone call inside the Vendor App (free, online only).
  * Answer starts the partner voice agent (ElevenLabs), which reads the case details and records accept / decline.
+ * The same screen rings for the arrival check: the ETA you gave has passed, so Across Assist asks whether you have
+ * reached or how many more minutes you need (the customer is then told).
  * Lives at app level so the call keeps going when the offer turns into "accepted" underneath it.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { SERVICES } from '@rsa/shared';
+import { SERVICES, EVENTS } from '@rsa/shared';
 import { useV } from '../store.js';
 import { api } from '../lib/api.js';
 import { SND, vib } from '../lib/sound.js';
@@ -18,12 +20,33 @@ const checkVoice = () =>
     ? Promise.resolve(voiceAvail)
     : api.get('/api/vendor/voice').then((r) => (voiceAvail = !!r.available)).catch(() => (voiceAvail = false));
 
-/** caseId being rung / talked about; `handled` = assignments already rung (never ring twice). */
+/**
+ * ringing = caseId of an offer ringing; check = arrival-check ring from the server ({ id, caseId, data, expiresAt });
+ * active = caseId being talked about (+ activeRing for a check call); handled = assignments already rung.
+ */
 export const useCall = create((set, get) => ({
   available: false,
   ringing: null,
+  check: null,
   active: null,
+  activeRing: null,
   handled: new Set(),
+  /** Server ring events (socket) and the pending list (on load / reconnect). */
+  setCheck(r) {
+    if (r && r.purpose === 'eta_check' && r.expiresAt > Date.now() && get().active == null) set({ check: r });
+  },
+  cancelCheck(id) {
+    if (get().check?.id === id) set({ check: null });
+  },
+  answerCheck() {
+    const r = get().check;
+    if (r) set({ check: null, ringing: null, active: r.caseId, activeRing: r.id });
+  },
+  declineCheck() {
+    const r = get().check;
+    set({ check: null });
+    if (r) api.post(`/api/vendor/rings/${r.id}/decline`, {}).catch(() => {});
+  },
   ring(caseId, assignmentId) {
     const { handled, ringing, active } = get();
     if (handled.has(assignmentId) || ringing || active) return;
@@ -37,9 +60,21 @@ export const useCall = create((set, get) => ({
     set({ ringing: null });
   },
   done() {
-    set({ active: null });
+    set({ active: null, activeRing: null });
   },
 }));
+
+const loadRings = () =>
+  api.get('/api/vendor/rings').then((r) => (r.rings || []).forEach((x) => useCall.getState().setCheck(x))).catch(() => {});
+
+/** Called once the socket is up (App.jsx). */
+export function wireRings(so) {
+  so.on(EVENTS.VOICE_RING, (m) => {
+    if (m?.ring) useCall.getState().setCheck(m.ring);
+    else if (m?.cancelled) useCall.getState().cancelCheck(m.cancelled);
+  });
+  so.on('connect', () => useCall.getState().available && loadRings());
+}
 
 /** Answer an offer by voice from the offer screen (after declining the ring, or when it never rang). */
 export const callAboutOffer = (caseId) => useCall.getState().answer(caseId);
@@ -56,11 +91,14 @@ function ringTone() {
 export function CallHost() {
   const cases = useV((s) => s.cases);
   const token = useV((s) => s.token);
-  const { available, ringing, active } = useCall();
+  const { available, ringing, active, activeRing, check } = useCall();
   useNow(1000);
 
   useEffect(() => {
-    if (token) checkVoice().then((ok) => useCall.setState({ available: ok }));
+    if (token) checkVoice().then((ok) => {
+      useCall.setState({ available: ok });
+      if (ok) loadRings();
+    });
   }, [token]);
 
   // Ring for each new offer that still has time left.
@@ -75,14 +113,42 @@ export function CallHost() {
   useEffect(() => {
     if (ringing && (!ringCase || ringCase.status !== 'offered' || ringCase.acceptDeadline <= Date.now())) useCall.getState().decline();
   });
+  const checkCase = check && !ringCase ? cases.find((c) => c.id === check.caseId) : null;
+  // Arrival check: stop once it expires or the case moved on (e.g. "Reached" tapped).
   useEffect(() => {
-    if (!ringing) return;
+    if (check && (check.expiresAt <= Date.now() || (checkCase && !['accepted', 'dispatched', 'enroute'].includes(checkCase.status)))) useCall.getState().cancelCheck(check.id);
+  });
+  const ringingNow = !!ringCase || !!checkCase;
+  useEffect(() => {
+    if (!ringingNow) return;
     ringTone();
     const i = setInterval(ringTone, 2500);
     return () => clearInterval(i);
-  }, [ringing]);
+  }, [ringingNow]);
 
-  if (active) return <ActiveCall caseId={active} c={cases.find((x) => x.id === active)} />;
+  if (active) return <ActiveCall caseId={active} ringId={activeRing} c={cases.find((x) => x.id === active)} />;
+  if (checkCase) {
+    const svc = SERVICES[checkCase.svc];
+    return (
+      <div className="incall" role="alertdialog" aria-modal="true" aria-label="Incoming call from Across Assist">
+        <div className="incall-h">
+          <div className="incall-av ring"><Ic n="headset" c="l" /></div>
+          <div className="incall-name">Across Assist</div>
+          <div className="incall-st">Arrival check…</div>
+        </div>
+        <div className="incall-case">
+          <b>{svc?.t}</b>
+          <span>{checkCase.vehicle.make} {checkCase.vehicle.model} · {checkCase.id}</span>
+          <span className="sm">{check.data?.vendorEtaMin ? `Your ETA of ${check.data.vendorEtaMin} min has passed.` : 'Your ETA has passed.'} Tell us your new ETA.</span>
+        </div>
+        <div className="incall-b">
+          <div><button className="incall-btn decline" onClick={() => useCall.getState().declineCheck()} aria-label="Decline call"><Ic n="phone" /></button><small>Decline</small></div>
+          <div><button className="incall-btn answer" onClick={() => { SND.unlock(); useCall.getState().answerCheck(); }} aria-label="Answer call"><Ic n="phone" /></button><small>Answer</small></div>
+        </div>
+        <p className="xs incall-note">Already there? Decline and tap “Reached” on the job.</p>
+      </div>
+    );
+  }
   if (!ringCase) return null;
   const svc = SERVICES[ringCase.svc];
   return (
@@ -107,13 +173,13 @@ export function CallHost() {
   );
 }
 
-function ActiveCall({ caseId, c }) {
+function ActiveCall({ caseId, ringId, c }) {
   const getSession = useCallback(async () => {
-    const session = await api.post(`/api/vendor/cases/${encodeURIComponent(caseId)}/voice-call`, {});
+    const session = await api.post(`/api/vendor/cases/${encodeURIComponent(caseId)}/voice-call`, ringId != null ? { ringId } : {});
     // The API gives a spoken answer a longer window: refresh the case so every countdown shows it.
     api.get(`/api/vendor/cases/${encodeURIComponent(caseId)}`).then((c) => useV.getState().upsertCase(c)).catch(() => {});
     return session;
-  }, [caseId]);
+  }, [caseId, ringId]);
   const call = useVoiceCall(getSession);
   const started = useRef(false);
   const [closing, setClosing] = useState(false);
@@ -127,7 +193,7 @@ function ActiveCall({ caseId, c }) {
 
   // Safety net: once the answer is recorded (offer no longer "offered"), hang up after the agent's closing line
   // even if it forgets to end the call — 6 s of the agent not speaking, 20 s at most.
-  const decided = !!c && c.status !== 'offered';
+  const decided = ringId == null && !!c && c.status !== 'offered'; // arrival checks end via the agent's end_call
   useEffect(() => {
     if (!decided || state !== 'live' || speaking) return;
     const t = setTimeout(end, 6000);
@@ -161,8 +227,9 @@ function ActiveCall({ caseId, c }) {
       <div className="incall-case">
         {svc && <b>{svc.t}</b>}
         {c && <span>{c.vehicle.make} {c.vehicle.model} · {c.distKm} km away</span>}
-        {c?.status === 'offered' && <span className="cd-chip">{cd(c.acceptDeadline - Date.now())} to accept</span>}
-        {c && c.status !== 'offered' && <span className="cd-chip ok">{c.status === 'accepted' ? 'Accepted ✓ — dispatch in the app' : c.status === 'cancelled' ? 'Offer closed' : 'Updated'}</span>}
+        {ringId != null && <span className="cd-chip">Arrival check — tell us your new ETA</span>}
+        {ringId == null && c?.status === 'offered' && <span className="cd-chip">{cd(c.acceptDeadline - Date.now())} to accept</span>}
+        {ringId == null && c && c.status !== 'offered' && <span className="cd-chip ok">{c.status === 'accepted' ? 'Accepted ✓ — dispatch in the app' : c.status === 'cancelled' ? 'Offer closed' : 'Updated'}</span>}
       </div>
       <div className="incall-cap">
         {last.map((l, i) => <p key={i} className={l.who}>{l.text}</p>)}

@@ -12,6 +12,7 @@ import { parse, z } from '../lib/validate.js';
 import { notFound } from '../lib/errors.js';
 import { callBot, botConfigured } from '../services/botService.js';
 import { startCustomerWebCall, webCallsReady } from '../services/voiceService.js';
+import { pendingRings, declineRing } from '../services/ringService.js';
 
 const r = Router();
 r.use(requireRole('customer'));
@@ -53,11 +54,18 @@ r.post('/messages', limiter, async (req, res) => {
 
 // In-browser voice call with the AI agent (ElevenLabs). Every call costs voice minutes: a few per 10 minutes is plenty.
 const callLimiter = rateLimit({ windowMs: 10 * 60_000, limit: 6, keyGenerator: (req) => `voice:${req.auth?.sub}`, standardHeaders: true, legacyHeaders: false });
-const callBody = z.object({ lat: z.number().min(-90).max(90).optional(), lng: z.number().min(-180).max(180).optional(), accuracy: z.number().min(0).max(100000).optional() });
+const callBody = z.object({
+  lat: z.number().min(-90).max(90).optional(), lng: z.number().min(-180).max(180).optional(), accuracy: z.number().min(0).max(100000).optional(),
+  ringId: z.number().int().positive().optional(), // answering "Across Assist calling…" (status update call)
+});
 
 r.post('/voice-call', callLimiter, async (req, res) => {
   const b = parse(callBody, req.body || {});
   res.json(await startCustomerWebCall(req.auth.sub, b));
 });
+
+// Outbound calls ring inside the chat app (online only): pending rings on (re)load, decline to stop ringing.
+r.get('/rings', async (req, res) => res.json({ rings: await pendingRings('customer', req.auth.sub) }));
+r.post('/rings/:id/decline', async (req, res) => res.json({ ok: await declineRing(req.params.id, 'customer', req.auth.sub) }));
 
 export default r;

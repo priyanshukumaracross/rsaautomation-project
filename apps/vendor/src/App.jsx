@@ -6,7 +6,7 @@ import { SND } from './lib/sound.js';
 import { i18nWatch, setLangValue, getLang } from './lib/i18n.js';
 import { startTracking } from './lib/tracking.js';
 import { Ic, SheetHost, ToastHost, BannerHost, StatusBadge, cd, useNow } from './ui/kit.jsx';
-import { CallHost } from './ui/IncomingCall.jsx';
+import { CallHost, wireRings } from './ui/IncomingCall.jsx';
 import { Login, Home, Cases, CaseDetail, Alerts, Profile, openPendingOffer } from './screens/main.jsx';
 import { Job } from './screens/job.jsx';
 import { Vcrf, Report } from './screens/vcrf.jsx';
@@ -120,6 +120,7 @@ export default function App() {
         else st.showBanner('new', 'New case assigned', `${SERVICES[c.svc].short} · ${c.vehicle.make} ${c.vehicle.model} · ${c.distKm} km away. Accept within ${win(acceptTotal(c))}.`, caseId);
       } catch {}
     });
+    wireRings(so);
     let first = true;
     so.on('connect', () => { if (!first) useV.getState().loadAll().catch(() => {}); first = false; });
     const stop = startTracking(() => sock.current);

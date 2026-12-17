@@ -40,7 +40,7 @@ const strings = {
       `I'd like to be transparent with you${N(name)}: the plan for *${reg}* expired on ${till}, so I'm not able to register this request automatically.\nSo that you get the best assistance, I'm connecting you to my senior colleague, who will explain the options available.`,
     askProblem: ({ name }) => `Thank you${N(name)}. Please let me know how I may assist you today. What has happened with the vehicle?`,
     understood: ({ name, category }) =>
-      `I'm sorry to hear that${N(name)}. Please don't worry, I'm here to help, and we'll arrange assistance (*${category}*) as quickly as possible.\nSo that our service partner comes fully prepared, may I ask a few quick questions? It will take only a couple of minutes.`,
+      `Okay${N(name)}, I'll arrange *${category}* for you.\nA few quick questions so the partner comes prepared — it takes about a minute.`,
     emergencyNote: '⚠️ Your safety is our first priority. If anyone is hurt, or there is fire or smoke, please call *112* immediately. I am marking your request as *priority*.',
     chooseOption: 'Please tap one of the options above, or type your answer.',
     askLocation: 'So that our service partner reaches you precisely, could you please share your *exact location* 📍 using the button below? You can also type the road or area with a nearby landmark.',
@@ -57,10 +57,10 @@ const strings = {
     changeVehicle: 'Vehicle',
     creating: 'Thank you. Registering your service request now… ⏳',
     caseCreated: ({ caseId }) =>
-      `✅ Thank you. I have registered your service request. Your reference number is *${caseId}*.\n\nWe're now assigning the nearest available service partner. As soon as it's confirmed, you'll receive the partner's details right here.\n\nMeanwhile, for your safety, please wait at a safe spot and keep your phone reachable, so the service partner can contact you on arrival.`,
+      `✅ Thank you. I have registered your service request. Your reference number is *${caseId}*.\n\nWe're now confirming the nearest available partner. As soon as they confirm, you'll get their details and arrival time right here.\n\nMeanwhile, for your safety, please wait at a safe spot and keep your phone reachable, so the service partner can contact you on arrival.`,
     caseFailed: "I'm sorry, I wasn't able to register the request just now. So that nothing is delayed, I'm connecting you to my senior colleague, who has all your details.",
     dealerAssigned: ({ caseId, dealer, contact, phone, eta, vehicleNo, trackingUrl }) =>
-      `I'm happy to inform you that *${dealer}* has been assigned to your request *${caseId}* and is expected to reach you in approximately *${eta} minutes*.\n\n👨‍🔧 Technician: ${contact} (${phone})${vehicleNo ? `\n🚚 Vehicle no.: *${vehicleNo}*` : ''}${trackingUrl ? `\n📍 Track live: ${trackingUrl}` : ''}`,
+      `*${dealer}* has confirmed your request *${caseId}* and will reach you in about *${eta} minutes*.\n\n👨‍🔧 Technician: ${contact} (${phone})${vehicleNo ? `\n🚚 Vehicle no.: *${vehicleNo}*` : ''}${trackingUrl ? `\n📍 Track live: ${trackingUrl}` : ''}`,
     reassigning: "I'm sorry, the first partner wasn't able to take your request. I'm assigning the next nearest available partner right away, and I'll update you here.",
     noDealer: "We're in the process of assigning the nearest available service partner for you. Our operations team is personally on it, and I'll update you here as soon as it's confirmed.",
     status_ON_THE_WAY: ({ caseId }) => `🚚 Our service partner is on the way to you (request ${caseId}). Please keep your phone reachable.`,
@@ -88,7 +88,7 @@ const strings = {
     etaBreach: ({ eta, reassigned }) =>
       reassigned
         ? `I'm really sorry for the delay. I've assigned another partner to reach you faster${eta ? ` — they should be with you in about *${eta} minutes*` : ''}. I'll keep you updated right here.`
-        : `I'm sorry, our partner is running a little late. They are close by and should reach you in about *${eta} minutes*. I'll keep you updated right here.`,
+        : `Our partner is running a little late, and I'm sorry about that. I've just checked with them — they'll reach you in about *${eta} minutes*. I'll keep you updated right here.`,
     escalated: "A senior colleague is now personally handling your request. They have all your details, so you won't need to repeat anything.",
     callDroppedWeb: ({ caseId }) =>
       caseId
@@ -146,7 +146,7 @@ const strings = {
       `I'm sorry you're not feeling well${N(name)}. Please call *112* now for medical help. If you can, sit down in the shade or somewhere safe, and drink some water. I'm connecting you to my senior colleague, who will stay with you and arrange help for the vehicle.`,
     safetyInterrupt: ({ name }) =>
       `I'm truly sorry to hear this${N(name)}. Your safety is our first priority. Please call *112* immediately for medical, police or fire assistance, and if it is safe, please move away from the vehicle. I'm connecting you to my senior colleague, who will stay with you on this chat and arrange help for the vehicle.`,
-    safeRelief: "I'm relieved to hear that everyone is safe. As a precaution, please switch on the hazard lights and wait at a safe distance from moving traffic.",
+    safeRelief: "Good to know everyone is safe. As a precaution, please switch on the hazard lights and wait at a safe distance from moving traffic.",
     robot: ({ name }) =>
       `Yes${N(name)}, I'm *${B.botName}*, ${B.name}'s virtual assistant. I can arrange your roadside help right now, and if you'd prefer to speak with a person at any point, just say so and I'll connect you straight away.`,
     recording: 'This chat is stored for quality and service purposes, and your details are used only to arrange and track your assistance.',
@@ -180,7 +180,7 @@ const strings = {
       `मैं आपको स्पष्ट रूप से बताना चाहूँगी${N(name, ' ')}: *${reg}* का plan ${till} को समाप्त हो गया है, इसलिए मैं यह request अपने-आप दर्ज नहीं कर सकती।\nआपको सबसे अच्छी सहायता मिले, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो आपको उपलब्ध विकल्प बताएँगे।`,
     askProblem: ({ name }) => `धन्यवाद${N(name, ' ')}। कृपया बताइए, मैं आज आपकी किस प्रकार सहायता कर सकती हूँ? गाड़ी के साथ क्या हुआ है?`,
     understood: ({ name, category }) =>
-      `यह जानकर खेद है${N(name, ' ')}। आप बिल्कुल चिंता न करें, मैं आपकी मदद के लिए हूँ, और हम जल्द से जल्द सहायता (*${category}*) की व्यवस्था करेंगे।\nताकि हमारे सर्विस पार्टनर पूरी तैयारी के साथ आएँ, क्या मैं कुछ छोटे सवाल पूछ सकती हूँ? इसमें बस दो-तीन मिनट लगेंगे।`,
+      `ठीक है${N(name, ' ')}, मैं आपके लिए *${category}* की व्यवस्था करती हूँ।\nकुछ छोटे सवाल, ताकि पार्टनर पूरी तैयारी के साथ आएँ — बस एक मिनट लगेगा।`,
     emergencyNote: '⚠️ आपकी सुरक्षा हमारी पहली प्राथमिकता है। अगर किसी को चोट लगी है या आग/धुआँ है, तो कृपया तुरंत *112* पर कॉल करें। आपकी request *प्राथमिकता* पर रखी जा रही है।',
     chooseOption: 'कृपया ऊपर दिए विकल्पों में से चुनें, या अपना जवाब लिखें।',
     askLocation: 'ताकि हमारे सर्विस पार्टनर आप तक सही पहुँच सकें, क्या आप कृपया नीचे दिए बटन से अपनी *सटीक location* 📍 भेज सकते हैं? आप सड़क या एरिया और पास का कोई landmark भी लिख सकते हैं।',
@@ -197,10 +197,10 @@ const strings = {
     changeVehicle: 'गाड़ी',
     creating: 'धन्यवाद। आपकी service request दर्ज की जा रही है… ⏳',
     caseCreated: ({ caseId }) =>
-      `✅ धन्यवाद। मैंने आपकी service request दर्ज कर दी है। आपका reference नंबर *${caseId}* है।\n\nहम अभी सबसे नज़दीकी उपलब्ध सर्विस पार्टनर assign कर रहे हैं। Confirm होते ही पार्टनर की जानकारी आपको यहीं मिल जाएगी।\n\nतब तक, आपकी सुरक्षा के लिए, कृपया किसी सुरक्षित जगह पर प्रतीक्षा करें और अपना फ़ोन चालू रखें, ताकि सर्विस पार्टनर पहुँचकर आपसे संपर्क कर सकें।`,
+      `✅ धन्यवाद। मैंने आपकी service request दर्ज कर दी है। आपका reference नंबर *${caseId}* है।\n\nहम अभी सबसे नज़दीकी उपलब्ध पार्टनर कन्फ़र्म कर रहे हैं। कन्फ़र्म होते ही उनकी जानकारी और पहुँचने का समय आपको यहीं मिल जाएगा।\n\nतब तक, आपकी सुरक्षा के लिए, कृपया किसी सुरक्षित जगह पर प्रतीक्षा करें और अपना फ़ोन चालू रखें, ताकि सर्विस पार्टनर पहुँचकर आपसे संपर्क कर सकें।`,
     caseFailed: 'माफ़ कीजिए, अभी request दर्ज नहीं हो पाई। कोई देरी न हो, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जिनके पास आपकी सारी जानकारी है।',
     dealerAssigned: ({ caseId, dealer, contact, phone, eta, vehicleNo, trackingUrl }) =>
-      `मुझे बताते हुए खुशी है कि *${dealer}* आपकी request *${caseId}* के लिए assign हो गए हैं और लगभग *${eta} मिनट* में आप तक पहुँच जाएँगे।\n\n👨‍🔧 टेक्नीशियन: ${contact} (${phone})${vehicleNo ? `\n🚚 गाड़ी नंबर: *${vehicleNo}*` : ''}${trackingUrl ? `\n📍 लाइव ट्रैक करें: ${trackingUrl}` : ''}`,
+      `*${dealer}* ने आपकी request *${caseId}* कन्फ़र्म कर दी है और लगभग *${eta} मिनट* में आप तक पहुँच जाएँगे।\n\n👨‍🔧 टेक्नीशियन: ${contact} (${phone})${vehicleNo ? `\n🚚 गाड़ी नंबर: *${vehicleNo}*` : ''}${trackingUrl ? `\n📍 लाइव ट्रैक करें: ${trackingUrl}` : ''}`,
     reassigning: 'माफ़ कीजिए, पहले पार्टनर आपकी request नहीं ले पाए। मैं तुरंत अगला नज़दीकी उपलब्ध पार्टनर assign कर रही हूँ, और यहीं अपडेट दूँगी।',
     noDealer: 'हम आपके लिए सबसे नज़दीकी उपलब्ध सर्विस पार्टनर assign करने की प्रक्रिया में हैं। हमारी operations टीम स्वयं इसे देख रही है, और confirm होते ही मैं यहीं अपडेट दूँगी।',
     status_ON_THE_WAY: ({ caseId }) => `🚚 हमारे सर्विस पार्टनर आपकी ओर रास्ते में हैं (request ${caseId})। कृपया अपना फ़ोन चालू रखें।`,
@@ -227,7 +227,7 @@ const strings = {
     etaBreach: ({ eta, reassigned }) =>
       reassigned
         ? `देरी के लिए सच में माफ़ी चाहती हूँ। मैंने आप तक जल्दी पहुँचने के लिए दूसरा पार्टनर assign कर दिया है${eta ? ` — वे लगभग *${eta} मिनट* में आपके पास होंगे` : ''}। मैं यहीं अपडेट देती रहूँगी।`
-        : `माफ़ कीजिए, हमारे पार्टनर को थोड़ी देर हो रही है। वे पास ही हैं और लगभग *${eta} मिनट* में पहुँच जाएँगे। मैं यहीं अपडेट देती रहूँगी।`,
+        : `हमारे पार्टनर को थोड़ी देर हो रही है, इसके लिए माफ़ी चाहती हूँ। मैंने अभी उनसे बात की है — वे लगभग *${eta} मिनट* में पहुँच जाएँगे। मैं यहीं अपडेट देती रहूँगी।`,
     escalated: 'अब मेरे वरिष्ठ साथी स्वयं आपकी request देख रहे हैं। उनके पास आपकी सारी जानकारी है, आपको कुछ दोहराना नहीं पड़ेगा।',
     callDroppedWeb: ({ caseId }) =>
       caseId
@@ -282,7 +282,7 @@ const strings = {
       `यह जानकर खेद है कि आपकी तबियत ठीक नहीं है${N(name, ' ')}। कृपया अभी *112* पर कॉल करें। हो सके तो छाँव में या किसी सुरक्षित जगह बैठ जाइए और थोड़ा पानी पी लीजिए। मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो आपके साथ रहेंगे और गाड़ी की सहायता की व्यवस्था करेंगे।`,
     safetyInterrupt: ({ name }) =>
       `यह जानकर मुझे बहुत खेद है${N(name, ' ')}। आपकी सुरक्षा हमारी पहली प्राथमिकता है। कृपया तुरंत *112* पर कॉल करें — चिकित्सा, पुलिस या फ़ायर सहायता के लिए — और अगर सुरक्षित हो, तो गाड़ी से दूर हट जाएँ। मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो इस चैट पर आपके साथ रहेंगे और गाड़ी की सहायता की व्यवस्था करेंगे।`,
-    safeRelief: 'यह जानकर राहत हुई कि सभी सुरक्षित हैं। सावधानी के तौर पर, कृपया hazard lights ऑन करें और चलते ट्रैफ़िक से सुरक्षित दूरी पर रहें।',
+    safeRelief: 'अच्छी बात है कि सब सुरक्षित हैं। सावधानी के तौर पर, कृपया hazard lights ऑन करें और चलते ट्रैफ़िक से सुरक्षित दूरी पर रहें।',
     robot: ({ name }) =>
       `जी हाँ${N(name, ' ')}, मैं *${B.botName}* हूँ, ${B.name} की वर्चुअल असिस्टेंट। मैं अभी आपकी रोडसाइड सहायता की व्यवस्था कर सकती हूँ, और अगर आप कभी भी किसी व्यक्ति से बात करना चाहें, तो बस बताइए, मैं तुरंत जोड़ दूँगी।`,
     recording: 'यह चैट गुणवत्ता और सेवा के लिए सुरक्षित रखी जाती है, और आपकी जानकारी केवल आपकी सहायता की व्यवस्था और ट्रैकिंग के लिए इस्तेमाल होती है।',

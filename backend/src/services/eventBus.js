@@ -7,7 +7,7 @@
  *
  *   case.created  case.state_changed  location.received  location.confirmed
  *   vendor.offered  vendor.accepted  vendor.declined  vendor.arrived
- *   eta.breached  case.reassigned  case.escalated  case.closed
+ *   eta.breached  eta.vendor_set  eta.vendor_missed  case.reassigned  case.escalated  case.closed
  *   interaction.started  interaction.ended  call.dropped
  */
 import crypto from 'node:crypto';
@@ -17,7 +17,7 @@ import { log } from '../lib/logger.js';
 export const JOURNEY_EVENTS = [
   'case.created', 'case.state_changed', 'location.received', 'location.confirmed',
   'vendor.offered', 'vendor.accepted', 'vendor.declined', 'vendor.arrived',
-  'eta.breached', 'case.reassigned', 'case.escalated', 'case.closed',
+  'eta.breached', 'eta.vendor_set', 'eta.vendor_missed', 'case.reassigned', 'case.escalated', 'case.closed',
   'interaction.started', 'interaction.ended', 'call.dropped',
 ];
 const DIRECT = new Set(JOURNEY_EVENTS);
@@ -42,6 +42,7 @@ export function journeyNamesFor(row) {
     case 'vehicle.no_movement':
     case 'case.released': return ['case.reassigned'];
     case 'customer.location_changed': return ['location.confirmed'];
+    case 'eta.vendor': return ['eta.vendor_set']; // partner gave / revised their ETA → customer status call
     default: return [];
   }
 }

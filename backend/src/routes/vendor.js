@@ -11,6 +11,7 @@ import { withOutbox, serializeNotification } from '../services/outbox.js';
 import { kick } from '../services/dispatchEngine.js';
 import { randomId } from '../lib/ids.js';
 import { startVendorWebCall, webCallsReady } from '../services/voiceService.js';
+import { pendingRings, declineRing } from '../services/ringService.js';
 
 const r = Router();
 r.use(requireRole('vendor'));
@@ -56,8 +57,17 @@ r.get('/cases/:id', async (req, res) => res.json(await cases.vendorCaseView(me(r
 
 // Answer an offer by talking to the voice agent in the app (online only). The agent calls vendor_decision.
 r.get('/voice', (_req, res) => res.json({ available: webCallsReady('vendor') }));
-r.post('/cases/:id/voice-call', async (req, res) => res.json(await startVendorWebCall(me(req), req.params.id)));
-r.post('/cases/:id/accept', async (req, res) => res.json(await cases.acceptCase(me(req), req.params.id)));
+r.post('/cases/:id/voice-call', async (req, res) => {
+  const { ringId } = parse(z.object({ ringId: z.coerce.number().int().positive().optional() }), req.body);
+  res.json(await startVendorWebCall(me(req), req.params.id, { ringId }));
+});
+// Arrival-check calls ring inside the Vendor App.
+r.get('/rings', async (req, res) => res.json({ rings: await pendingRings('vendor', me(req)) }));
+r.post('/rings/:id/decline', async (req, res) => res.json({ ok: await declineRing(req.params.id, 'vendor', me(req)) }));
+r.post('/cases/:id/accept', async (req, res) => {
+  const { etaMin } = parse(z.object({ etaMin: z.coerce.number().int().min(1).max(240).optional() }), req.body);
+  res.json(await cases.acceptCase(me(req), req.params.id, { etaMin }));
+});
 r.post('/cases/:id/reject', async (req, res) => {
   const { reason } = parse(z.object({ reason: z.string().trim().min(2).max(200) }), req.body);
   res.json(await cases.rejectCase(me(req), req.params.id, REJECT_REASONS.includes(reason) ? reason : `Other: ${reason}`));
