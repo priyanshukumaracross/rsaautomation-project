@@ -138,6 +138,8 @@ assert.equal(last(RAHUL).type, 'buttons');
 await tap(RAHUL, 'ARRIVED:CASE1:no');
 assert.equal(cases[0].arrived, false);
 assert.match(last(RAHUL).text, /alerted the partner/);
+await call('POST', '/api/case-events', { caseId: 'CASE1', phone: RAHUL, status: 'COMPLETED', askFeedback: false });
+assert.equal(last(RAHUL).type, 'text'); // the closing call asks: the chat only informs
 await call('POST', '/api/case-events', { caseId: 'CASE1', phone: RAHUL, status: 'COMPLETED' });
 assert.equal(last(RAHUL).type, 'buttons'); // closure confirmation first
 await tap(RAHUL, 'RESOLVED:CASE1:yes');

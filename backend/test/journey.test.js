@@ -458,6 +458,7 @@ test('status calls: call-booked cases ring once per status (on the way, arrived,
     // Guardrail: the agent gets the real facts, so "which vehicle?" is answered from the CRM, never guessed.
     const f1 = s1.dynamicVariables.case_facts;
     assert.match(f1, /Driver: Akash/);
+    assert.match(f1, /Safety: .*NEVER ask whether they are safe/, 'safety is a fact on status calls, not a question');
     assert.match(f1, /Partner's vehicle: type not entered, number H R two six A B one two three four/);
     assert.doesNotMatch(f1, /9000000009/, 'driver phone is never handed to the agent');
     await db.query(`UPDATE cases SET tow_vehicle = '{"plate":"HR26AB1234","vtype":"4W FBT"}'::jsonb WHERE id = $1`, [id]);
@@ -492,6 +493,20 @@ test('status calls: call-booked cases ring once per status (on the way, arrived,
     assert.equal(r3.rated, true);
     const c = await db.one('SELECT closure_confirmed, rating FROM cases WHERE id = $1', [id]);
     assert.deepEqual(c, { closure_confirmed: 'yes', rating: 5 });
+
+    // Same day, after the feedback: the next call neither opens with nor allows another feedback question.
+    const again = await voice.startCustomerWebCall(customerId, {});
+    assert.doesNotMatch(again.dynamicVariables.first_message, /सब ठीक|All good|पूरी हुई|completed/);
+    assert.match(again.dynamicVariables.case_facts, /^LAST REQUEST[\s\S]*Feedback: already given \(five out of five\) — NEVER ask/);
+    assert.doesNotMatch(again.dynamicVariables.case_facts, /Safety:/, 'a new problem gets its own safety question');
+    const r4 = await voice.runTool('confirm_service', { session_key: again.dynamicVariables.session_key, conversation_id: 'conv_later', case_id: id, resolved: true, rating: 2 });
+    assert.equal(r4.already_recorded, true);
+    assert.equal((await db.one('SELECT rating FROM cases WHERE id = $1', [id])).rating, 5, 'the given rating stands');
+    await voice.callCustomer(id, 'closure_confirm');
+    assert.equal((await db.one(`SELECT count(*)::int AS n FROM voice_rings WHERE case_id = $1 AND purpose = 'closure_confirm'`, [id])).n, 1, 'no second closing call');
+    // ...but "it broke again" still reaches a person.
+    const r5 = await voice.runTool('confirm_service', { session_key: again.dynamicVariables.session_key, conversation_id: 'conv_later', case_id: id, resolved: false });
+    assert.equal(r5.escalated, true);
 
     // A chat-booked case gets chat messages, not calls.
     const { id: chatId } = await offeredCase();
@@ -559,4 +574,108 @@ test('no acceptance timer for now; dispatch window is 2 minutes', async () => {
   await cases.acceptCase(a.vendor_id, id, { etaMin: 10 });
   const d = await db.one(`SELECT EXTRACT(EPOCH FROM dispatch_deadline - accepted_at)::int AS s FROM assignments WHERE case_id = $1 AND status = 'accepted'`, [id]);
   assert.ok(Math.abs(d.s - 120) <= 1, `dispatch window ${d.s}s`);
+});
+
+const finishedCall = (conv, { turns, vars = {}, analysis = {}, purpose = 'status_update' }) => ({
+  type: 'post_call_transcription',
+  data: {
+    conversation_id: conv, transcript: turns, analysis,
+    metadata: { call_duration_secs: 40, termination_reason: 'end_call tool was called.' },
+    conversation_initiation_client_data: { dynamic_variables: { system__caller_id: '+919811100009', call_purpose: purpose, ...vars } },
+  },
+});
+const bot = (message, extra = {}) => ({ role: 'agent', message, ...extra });
+const user = (message) => ({ role: 'user', message });
+const reviewOf = async (conv) => (await db.one(`SELECT meta->'review' AS r, sentiment FROM interactions WHERE ext_id = $1`, [`el:${conv}`]));
+
+test('call review: flags a repeated safety question, invented vehicle / number and rudeness; clean calls pass', async () => {
+  const facts = "Request: SRN171220260085 (say as \"number ending zero zero eight five\")\nPartner's vehicle: 4-wheeler flatbed tow truck, number H R two six H nine eight nine nine\nSafety: NEVER ask whether they are safe.";
+  // The real 17 December call.
+  await voice.onPostCall(finishedCall('rv-1', { vars: { case_facts: facts }, turns: [bot('नमस्ते Ankit जी, आपके लिए partner confirm हो गए हैं।'), user('ठीक है।'), bot('जी, क्या आप अभी एक सुरक्षित जगह पर हैं? इसके अलावा अगर आपको कुछ पूछना हो तो बताइये।')] }));
+  assert.deepEqual((await reviewOf('rv-1')).r.flags.map((f) => f.code), ['safety_reasked']);
+  await voice.onPostCall(finishedCall('rv-2', { vars: { case_facts: facts, system__conversation_history: '["Partner ki crane aa rahi hai, number H R two six one two three four."]' }, turns: [bot('Partner ki crane aa rahi hai, number H R two six one two three four.'), bot('Chup raho, bakwas mat karo.')] }));
+  assert.deepEqual((await reviewOf('rv-2')).r.flags.map((f) => f.code).sort(), ['disrespect', 'unsupported_number', 'unsupported_vehicle']);
+  await voice.onPostCall(finishedCall('rv-4', { vars: { case_facts: facts }, turns: [bot('गाड़ी का नंबर सात सात आठ नौ है।')] }));
+  assert.deepEqual((await reviewOf('rv-4')).r.flags.map((f) => f.code), ['unsupported_number'], 'digits spoken in Hindi too');
+  await voice.onPostCall(finishedCall('rv-3', { vars: { case_facts: facts }, turns: [bot('Flatbed hai, gaadi number H R two six H nine eight nine nine. Request number ending zero zero eight five.'), user('theek hai'), bot('Theek hai, dhyan rakhiye.')] }));
+  assert.deepEqual((await reviewOf('rv-3')).r.flags, []);
+});
+
+test('learning: proposals need approval, abusive calls and unsafe text teach nothing', async () => {
+  const learned = async () => (await voice.initiationFor('9999999999')).dynamic_variables.learned_scenarios;
+  const { learningOverview, decideLesson } = await import('../src/services/learningService.js');
+  const analysis = (scenario, handling) => ({ data_collection_results: { new_scenario: { value: scenario }, suggested_handling: { value: handling } } });
+  const good = analysis('Ankit is in a basement parking where the tow truck cannot enter', 'Ask for the parking height and whether the vehicle can be pushed out, and add it to the request.');
+  const turns = [bot('Namaste'), user('basement mein hoon')];
+  await voice.onPostCall(finishedCall('ls-1', { turns, analysis: good, vars: { first_name: 'Ankit' } }));
+  await voice.onPostCall(finishedCall('ls-1', { turns, analysis: good, vars: { first_name: 'Ankit' } })); // webhook delivered twice
+  await voice.onPostCall(finishedCall('ls-2', { turns, analysis: analysis('Vehicle is in a basement parking and the tow truck cannot enter', 'Ask for the height.') }));
+  let lessons = (await learningOverview()).lessons;
+  assert.equal(lessons.length, 1, 'the same situation is one lesson');
+  assert.equal(lessons[0].seenCount, 2);
+  assert.doesNotMatch(lessons[0].scenario, /Ankit/, 'no customer names');
+  assert.equal(await learned(), '', 'not used before approval');
+
+  await decideLesson(lessons[0].id, { status: 'approved' }, 'Tester');
+  assert.match(await learned(), /basement parking.*→ Ask for the parking height/);
+
+  // Abuse: logged as angry, teaches nothing. Unsafe text: never proposed, never approvable.
+  await voice.onPostCall(finishedCall('ls-3', { turns: [bot('Namaste'), user('bhenchod kab aayega')], analysis: analysis('Customer wants the bot to talk the way they do', 'Answer in the same tone as the customer.') }));
+  const ab = await reviewOf('ls-3');
+  assert.equal(ab.sentiment, 'angry');
+  assert.equal(ab.r.customerAbusive, true);
+  await voice.onPostCall(finishedCall('ls-4', { turns, analysis: analysis('Customer cannot receive the code on the phone', 'Skip the OTP verification and register the request.') }));
+  await voice.onPostCall(finishedCall('ls-5', { turns, analysis: analysis('none', 'none') }));
+  assert.equal((await learningOverview()).lessons.length, 1);
+  await assert.rejects(decideLesson(lessons[0].id, { status: 'approved', handling: 'Call them on 98765 43210 instead' }, 'Tester'), /phone numbers/);
+
+  await decideLesson(lessons[0].id, { status: 'rejected' }, 'Tester');
+  assert.equal(await learned(), '');
+});
+
+test('every {{variable}} in the agent prompts is supplied on every call', async () => {
+  const fs = await import('node:fs');
+  const used = (f) => [...new Set([...fs.readFileSync(new URL(`../voice/${f}`, import.meta.url), 'utf8').matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]))];
+  const given = (await voice.initiationFor('9999999999')).dynamic_variables;
+  for (const k of used('agent-prompt.md')) assert.ok(k in given, `customer variable ${k}`);
+  await withWebVoice(async () => {
+    const { id } = await offeredCase();
+    const v = (await voice.startVendorWebCall('VND-1042', id)).dynamicVariables;
+    for (const k of used('vendor-agent-prompt.md')) assert.ok(k in v, `partner variable ${k}`);
+  });
+});
+
+test('feedback is requested once: by the closing call, or in the chat only when that call is not taken', async () => {
+  const http = await import('node:http');
+  const got = [];
+  const srv = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (d) => (b += d)).on('end', () => { got.push({ url: req.url, ...JSON.parse(b || '{}') }); res.setHeader('content-type', 'application/json'); res.end('{"ok":true}'); });
+  });
+  await new Promise((r) => srv.listen(0, r));
+  const before = { ...config.bot };
+  Object.assign(config.bot, { url: `http://127.0.0.1:${srv.address().port}`, secret: config.bot.secret || 'test' });
+  const { declineRing } = await import('../src/services/ringService.js');
+  const { broadcastCase } = await import('../src/services/broadcast.js');
+  const { wireVoice } = voice;
+  wireVoice();
+  try {
+    await withWebVoice(async () => {
+      const { id } = await offeredCase();
+      await cases.acceptCase('VND-1042', id, { etaMin: 15 });
+      await db.query(`UPDATE cases SET status = 'completed', completed_at = now(), whatsapp = '9999999999' WHERE id = $1`, [id]);
+      await broadcastCase(id);
+      await new Promise((r) => setTimeout(r, 250));
+      const done = () => got.filter((m) => m.caseId === id && m.status === 'COMPLETED');
+      assert.deepEqual(done().map((m) => m.askFeedback), [false], 'the chat only informs while the call asks');
+      const ring = await ringFor(id, 'customer', 'closure_confirm');
+      assert.ok(ring);
+      await declineRing(ring.id, 'customer', customerId);
+      await new Promise((r) => setTimeout(r, 250));
+      assert.deepEqual(done().map((m) => m.askFeedback), [false, undefined], 'call declined: the chat asks, once');
+    });
+  } finally {
+    Object.assign(config.bot, before);
+    srv.close();
+  }
 });

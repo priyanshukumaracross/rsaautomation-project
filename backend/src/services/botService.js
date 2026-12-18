@@ -15,7 +15,7 @@ import { toCrm } from '../realtime/hub.js';
 import { log } from '../lib/logger.js';
 import { HttpError, badRequest, notFound } from '../lib/errors.js';
 import { plansForCustomer } from './planService.js';
-import { trackUrl, assignmentExtras } from './journeyService.js';
+import { trackUrl, assignmentExtras, feedbackDone } from './journeyService.js';
 
 export const WA_EVENT = EVENTS.CRM_WA; // Socket.IO event for the CRM WhatsApp inbox
 
@@ -263,6 +263,9 @@ export async function syncCaseToWhatsApp(c) {
   const dealer = c.vendor_row ? dealerOf(c, c.vendor_row) : null;
   try {
     const extra = status === 'DEALER_ASSIGNED' || status === 'ON_THE_WAY' ? assignmentExtras(c) : { trackingUrl: trackUrl(c.id) };
+    // One request for feedback, not two: when the closing call asks, the chat only says the job is done.
+    // (Lazy import: voiceService imports this module.)
+    if (status === 'COMPLETED' && (feedbackDone(c) || (await import('./voiceService.js')).closureByCall(c))) extra.askFeedback = false;
     await callBot('POST', '/api/case-events', { caseId: c.id, phone, status, ...(dealer ? { dealer } : {}), ...extra });
     log.info(`[bot] ${c.id} → WhatsApp ${status}`);
   } catch (e) {

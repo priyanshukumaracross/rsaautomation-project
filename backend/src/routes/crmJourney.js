@@ -5,6 +5,7 @@ import { requireRole } from '../lib/auth.js';
 import { parse, z } from '../lib/validate.js';
 import { notFound } from '../lib/errors.js';
 import * as journey from '../services/journeyService.js';
+import { decideLesson, learningOverview } from '../services/learningService.js';
 
 const r = Router();
 r.use(requireRole('crm'));
@@ -48,6 +49,16 @@ r.get('/cases/:id/interactions', async (req, res) => {
 r.get('/kpis', async (req, res) => {
   const { days } = parse(z.object({ days: z.coerce.number().int().min(1).max(90).default(7) }), req.query);
   res.json(await journey.kpis({ days }));
+});
+
+// Bot learning: calls the quality check flagged + lessons waiting for approval.
+r.get('/learning', async (req, res) => {
+  const { days } = parse(z.object({ days: z.coerce.number().int().min(1).max(90).default(7) }), req.query);
+  res.json(await learningOverview({ days }));
+});
+r.post('/learning/lessons/:id', async (req, res) => {
+  const b = parse(z.object({ status: z.enum(['approved', 'rejected']), scenario: z.string().trim().max(200).optional(), handling: z.string().trim().max(300).optional() }), req.body || {});
+  res.json(await decideLesson(Number(req.params.id), b, req.auth.name || String(req.auth.sub)));
 });
 
 export default r;

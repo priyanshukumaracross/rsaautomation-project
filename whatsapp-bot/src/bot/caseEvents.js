@@ -1,6 +1,6 @@
 // Case status updates pushed by the RSA API (CRM / vendor app / journey rules) → WhatsApp / web chat.
 //   POST /api/case-events
-//   { caseId, phone, status, dealer?: { name, contact, phone, etaMinutes }, vehicleNo?, trackingUrl?, promisedEtaMin?, etaMinutes?, reassigned? }
+//   { caseId, phone, status, dealer?: { name, contact, phone, etaMinutes }, vehicleNo?, trackingUrl?, promisedEtaMin?, etaMinutes?, reassigned?, askFeedback? }
 // phone = the customer's WhatsApp number (the case is created with `customer.whatsapp`).
 // Status: DEALER_ASSIGNED | REASSIGNING | ON_THE_WAY | REACHED | COMPLETED | DELAYED   (case status)
 //         ETA_BREACH | ESCALATED | TRACKING_LINK                                      (automation journey)
@@ -14,7 +14,7 @@ import { getSession } from './sessions.js';
 import { t } from './i18n.js';
 import { createHandoff } from './handoff.js';
 
-export async function notifyCaseEvent({ caseId, phone, status, dealer, vehicleNo, trackingUrl, promisedEtaMin, etaMinutes, reassigned }) {
+export async function notifyCaseEvent({ caseId, phone, status, dealer, vehicleNo, trackingUrl, promisedEtaMin, etaMinutes, reassigned, askFeedback }) {
   const to = phone10(phone);
   if (to.length !== 10 || !caseId || !status) throw new Error('caseId, phone and status are required');
   const s = getSession(to);
@@ -44,6 +44,8 @@ export async function notifyCaseEvent({ caseId, phone, status, dealer, vehicleNo
         { id: `ARRIVED:${caseId}:no`, title: t(s.lang, 'btnArrivedNo') },
       ]);
     case 'COMPLETED':
+      // The closing call asks (or they already answered): only say it's done, never ask twice.
+      if (askFeedback === false) return wa.sendText(to, t(s.lang, 'completedInfo', { caseId }));
       // Stage 10: the customer confirms closure first; the rating (Stage 11) follows a "yes".
       return wa.sendButtons(to, t(s.lang, 'closureQ', { caseId }), [
         { id: `RESOLVED:${caseId}:yes`, title: t(s.lang, 'btnResolvedYes') },

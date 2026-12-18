@@ -18,6 +18,7 @@ import { loadCase } from './broadcast.js';
 import { withOutbox } from './outbox.js';
 import { sendOtp, verifyOtp } from './otpService.js';
 import * as rings from './ringService.js';
+import { isAbusive, learnedFor, reviewCall } from './learningService.js';
 import { on } from './eventBus.js';
 import { log } from '../lib/logger.js';
 import { HttpError } from '../lib/errors.js';
@@ -189,6 +190,7 @@ const UPDATE_STATES = {
 async function customerUpdate(caseId, purpose) {
   const c = await loadCase(caseId);
   if (!c || !(UPDATE_STATES[purpose] || UPDATE_STATES.status_update).includes(c.status)) return null;
+  if (purpose === 'closure_confirm' && journey.feedbackDone(c)) return null; // already answered in the chat / app
   const lang = c.language === 'en' ? 'en' : 'hi';
   const g = greetingIST();
   const persona = V().personaName;
@@ -229,7 +231,7 @@ async function customerUpdate(caseId, purpose) {
         en: `${en} ${who.en} has marked the job as done. Is your vehicle running fine now?`,
       },
   };
-  const facts = caseFacts(c);
+  const facts = caseFacts(c, { purpose });
   if (byPurpose[purpose]) return { first: digitsEn(byPurpose[purpose][lang]), lang, etaMin: left, partner: org, facts };
   const text = purpose === 'eta_revised'
     ? (lang === 'hi'
@@ -245,7 +247,7 @@ async function customerUpdate(caseId, purpose) {
  * The ONLY facts the customer agent may use on a status call. Anything not here is unknown to it: it must say the
  * detail is in the app / chat, never guess (a "crane" or a vehicle number it made up is exactly what this prevents).
  */
-function caseFacts(c) {
+function caseFacts(c, { purpose = null } = {}) {
   const v = c.vehicle_row || {};
   const svc = SERVICES[c.service] || {};
   const drop = c.tow && c.drop_loc ? [c.drop_loc.label, c.drop_loc.line1].filter(Boolean)[0] : null;
@@ -265,8 +267,24 @@ function caseFacts(c) {
       return m ? `Reason the partner gave for the delay: ${m[m.length - 1].replace('Arrival check: running late — ', '').trim()} (if they ask why, say this — nothing else)` : (c.vendor_eta_checks ? 'Reason for the delay: not given (do not guess one)' : null);
     })(),
     left != null && ['assigned', 'dispatched', 'enroute'].includes(c.status) ? (left > 0 ? `Arrival: about ${enNum(left)} minutes from now` : 'Arrival: the promised time has passed — apologise, a colleague is checking') : null,
+    safetyFact(c),
+    feedbackFact(c, purpose),
   ].filter(Boolean);
   return lines.join('\n');
+}
+
+/** The safety question belongs to booking. Afterwards the answer is a fact, so there is nothing left to ask. */
+function safetyFact(c) {
+  if (['completed', 'cancelled'].includes(c.status)) return null;
+  const a = (c.intake?.answers || []).find((x) => /\bsafe\b/i.test(String(x?.q)))?.a;
+  if (c.safety || c.intake?.emergency || /^(no|not|unsafe)\b/i.test(String(a || ''))) return 'Safety: while booking they said they were NOT at a safe place, and a colleague was alerted then. Do not ask the safety question again; if they say something is wrong now, help with that first.';
+  return `Safety: ${a ? 'the customer already said they are safe, while booking' : 'already covered while booking'} — NEVER ask whether they are safe.`;
+}
+function feedbackFact(c, purpose) {
+  if (c.status !== 'completed') return null;
+  if (c.rating != null) return `Feedback: already given (${enNum(c.rating)} out of five) — NEVER ask for a rating or feedback about this request again.`;
+  if (journey.feedbackDone(c)) return 'Feedback: the customer has already answered about this job — NEVER ask for a rating or feedback about it again.';
+  return purpose === 'closure_confirm' ? null : 'Feedback: not the topic of this call — do not ask for a rating.';
 }
 
 /* Everything the partner may ask about, in one place for the agent. The customer's number is NOT included —
@@ -320,7 +338,7 @@ async function etaCheckVars(caseId, vendorId, { channel = 'web' } = {}) {
   return {
     call_purpose: 'eta_check', persona_name: persona, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
     service, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''), accept_window_secs: '', channel,
-    problem: brief.problem, case_details: brief.details, eta_info: etaInfo,
+    problem: brief.problem, case_details: brief.details, eta_info: etaInfo, learned_scenarios: await learnedFor('vendor'),
     first_message: digitsEn(`Namaste, ${persona} bol rahi hoon Across Assist se — ${a.make} ${a.model} ke ${(SERVICES[ISSUES[a.issue]?.svc]?.short || 'roadside').toLowerCase()} case ke liye. Aapne ${a.vendor_eta_min ?? 'kuch'} minute bataye the, wo time ho gaya hai. Pahunch gaye kya?`),
     session_key: channel === 'web' ? signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), cs: caseId }) : '',
   };
@@ -381,7 +399,7 @@ export async function startVendorWebCall(vendorId, caseId, { ringId = null } = {
     call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
     service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''),
     accept_window_secs: config.engine.acceptTimer ? String(secs) : '', channel: 'web',
-    problem: brief.problem, case_details: brief.details, eta_info: '', first_message: offerFirstMessage(a),
+    problem: brief.problem, case_details: brief.details, eta_info: '', first_message: offerFirstMessage(a), learned_scenarios: await learnedFor('vendor'),
     session_key: signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), aid: Number(a.id) }),
   };
   const token = await conversationToken(V().vendorAgentId, `vendor-${a.vendor_id}`);
@@ -396,7 +414,7 @@ export async function startVendorWebCall(vendorId, caseId, { ringId = null } = {
 export const DYNAMIC_VARIABLES = [
   'persona_name', 'greeting_en', 'greeting_hi', 'caller_known', 'customer_name', 'first_name', 'caller_last4',
   'vehicles', 'open_cases', 'open_case_id', 'open_case_state', 'repeat_caller', 'recent_contacts', 'pending_location', 'call_purpose',
-  'first_message', 'language', 'channel', 'session_key', 'case_facts',
+  'first_message', 'language', 'channel', 'session_key', 'case_facts', 'learned_scenarios',
 ];
 
 function greetingIST() {
@@ -415,6 +433,7 @@ export async function initiationFor(phoneRaw, { purpose = 'inbound' } = {}) {
   const persona = V().personaName;
   const vars = Object.fromEntries(DYNAMIC_VARIABLES.map((k) => [k, '']));
   Object.assign(vars, { persona_name: persona, greeting_en: g.en, greeting_hi: g.hi, caller_known: 'no', repeat_caller: 'no', call_purpose: purpose, caller_last4: phone.slice(-4) });
+  vars.learned_scenarios = await learnedFor('customer');
   let lang = process.env.VOICE_DEFAULT_LANGUAGE === 'en' ? 'en' : 'hi';
   let first = null;
 
@@ -432,6 +451,9 @@ export async function initiationFor(phoneRaw, { purpose = 'inbound' } = {}) {
         Object.assign(vars, { open_case_id: open[0].caseId, open_case_state: open[0].state });
         const oc = await loadCase(open[0].caseId).catch(() => null);
         if (oc) vars.case_facts = caseFacts(oc);
+      } else if (!open.length && ctx.recentlyClosed.length) {
+        const lc = await loadCase(ctx.recentlyClosed[0].caseId).catch(() => null);
+        if (lc) vars.case_facts = `LAST REQUEST — already finished today. Use it only if they ask about it. A new problem is a NEW request: ask for its own location, safety and problem, never reuse these.\n${caseFacts(lc)}`;
       }
       vars.repeat_caller = open.length || ctx.recentlyClosed.length ? 'yes' : 'no';
       vars.recent_contacts = ctx.recentInteractions.map((i) => `${i.channel} ${new Date(i.at).toISOString().slice(11, 16)}Z${i.dropped ? ' (dropped)' : ''}${i.summary ? `: ${i.summary.slice(0, 120)}` : ''}`).join(' | ');
@@ -487,7 +509,7 @@ const TOOLS = {
     return {
       known: ctx.known, name: ctx.customer?.name || null,
       open_cases: ctx.openCases.map((c) => ({ case_id: c.caseId, state: c.stateLabel.en, service: c.service, vehicle: `${c.vehicle.makeModel} ${c.vehicle.registration}`, partner: c.partner?.name || null, driver: c.partner?.driver || null, eta_minutes: c.etaMinutes, owner: c.owner, breaches: c.breachCount })),
-      recently_closed: ctx.recentlyClosed.map((c) => ({ case_id: c.caseId, service: c.service, vehicle: c.vehicle.registration })),
+      recently_closed: ctx.recentlyClosed.map((c) => ({ case_id: c.caseId, service: c.service, vehicle: c.vehicle.registration, feedback_given: c.feedbackDone })),
       multiple_open: ctx.multipleOpen, last_contacts: ctx.recentInteractions, opening: ctx.opening,
     };
   },
@@ -579,7 +601,7 @@ const TOOLS = {
     if (!isIndianMobile(phone)) return { sent: false, say_hint: 'Ask for a nearby landmark or area instead.' };
     const r = await journey.createLocationRequest({ phone, conversationId: p.conversation_id || null, caseId: p.case_id || null, lang: p.language === 'en' ? 'en' : 'hi' });
     callState(p.conversation_id).locationToken = r.token;
-    return { sent: r.sent, token: r.token, say_hint: r.sent ? 'Tell them you have sent a WhatsApp link; ask them to tap it and share location. Keep talking (ask the safety question) while waiting, then call check_location.' : 'WhatsApp could not be sent — ask for a nearby landmark, road or area.' };
+    return { sent: r.sent, token: r.token, say_hint: r.sent ? 'Tell them you have sent a WhatsApp link; ask them to tap it and share location. Keep talking (ask the safety question if they have not answered it yet) while waiting, then call check_location.' : 'WhatsApp could not be sent — ask for a nearby landmark, road or area.' };
   },
 
   async check_location(p) {
@@ -741,6 +763,15 @@ const TOOLS = {
     const id = p.session?.cs || p.case_id || callState(p.conversation_id).caseId;
     if (!id) return { ok: false, say_hint: 'Ask which request this is about.' };
     const yes = p.resolved === true || String(p.resolved).toLowerCase() === 'true';
+    const st = callState(p.conversation_id);
+    const before = await db.one('SELECT rating, csat_comment, closure_confirmed FROM cases WHERE id = $1', [id]);
+    // Feedback from an earlier call / the chat stands. (Within this call they may still add a comment or correct it.)
+    const adds = (Number(p.rating) >= 1 && before?.rating == null) || (p.feedback && !before?.csat_comment);
+    if (yes && before && st.feedbackFor !== id && journey.feedbackDone(before) && !adds) {
+      return { ok: true, already_recorded: true, say_hint: 'Their feedback for this request is already recorded. Do NOT ask for a rating or feedback. Continue with what they called about, or close in one short line.' };
+    }
+    const askedBefore = st.feedbackFor === id;
+    st.feedbackFor = id;
     await journey.confirmClosure(id, yes);
     const rating = Math.round(Number(p.rating));
     if (rating >= 1 && rating <= 5) {
@@ -750,7 +781,10 @@ const TOOLS = {
     }
     if (!yes) return { ok: true, escalated: true, say_hint: 'Apologise once. Say a senior colleague has the details and will contact them shortly in the chat. Then end the call.' };
     const low = rating >= 1 && rating <= 3;
-    return { ok: true, rated: rating >= 1 && rating <= 5, low, say_hint: low && !p.feedback ? 'Low rating. Ask once, warmly and briefly, what we could have done better ("Kya kami rahi, ek line mein bata denge?"). Then call confirm_service again with resolved=true, the same rating and their words as feedback. If they don\'t want to say, thank them and close.' : low ? 'Thank them for being honest in one line, say a senior colleague will look into it, then close and end the call.' : rating >= 1 && rating <= 5 ? 'Thank them in a few words and close ("Shukriya, dhyan rakhiye."), then end the call.' : 'Ask once for a rating from 1 to 5, then call confirm_service again with resolved=true and the rating. If they skip it, close calmly and end the call.' };
+    const rated = rating >= 1 && rating <= 5;
+    if (!p.feedback && ((!rated && askedBefore) || (low && st.askedWhy))) return { ok: true, rated, low, say_hint: 'Already asked once — do not ask again. Thank them in one line, close and end the call.' };
+    if (low && !p.feedback) st.askedWhy = true;
+    return { ok: true, rated, low, say_hint: low && !p.feedback ? 'Low rating. Ask once, warmly and briefly, what we could have done better ("Kya kami rahi, ek line mein bata denge?"). Then call confirm_service again with resolved=true, the same rating and their words as feedback. If they don\'t want to say, thank them and close.' : low ? 'Thank them for being honest in one line, say a senior colleague will look into it, then close and end the call.' : rated ? 'Thank them in a few words and close ("Shukriya, dhyan rakhiye."), then end the call.' : 'Ask once for a rating from 1 to 5, then call confirm_service again with resolved=true and the rating. If they skip it, close calmly and end the call.' };
   },
 
   /** Vendor acceptance call (vendor agent). */
@@ -876,14 +910,19 @@ export async function onPostCall(evt) {
   const vendorCall = ['vendor_offer', 'eta_check'].includes(purpose) || sess?.k === 'v';
   const statusCall = ['status_update', 'eta_revised', 'on_the_way', 'arrival_confirm', 'drop_reached', 'closure_confirm'].includes(purpose); // the update was in the first sentence + the chat
   const dropped = !vendorCall && !statusCall && !caseId && !agentEnded && !GOODBYE.test(lastUser) && (duration ?? 0) >= 5 && purpose !== 'drop_callback';
-  const sentiment = DISTRESS.test(userText) ? 'distressed' : ANGRY.test(userText) ? 'angry' : 'calm';
+  const abusive = isAbusive(userText);
+  const sentiment = DISTRESS.test(userText) ? 'distressed' : abusive || ANGRY.test(userText) ? 'angry' : 'calm';
+  // Quality check + what can be learned. Never lets a problem here lose the call record itself.
+  const review = await reviewCall({
+    ref: extId(d.conversation_id), agent: vendorCall ? 'vendor' : 'customer', purpose, statusCall, transcript: d.transcript || [], vars: dyn, analysis: d.analysis || {}, abusive,
+  }).catch((e) => (log.warn(`[voice] call review failed: ${e.message}`), null));
 
   await journey.logInteraction({
     extId: extId(d.conversation_id), caseId, phone, channel: 'voice', direction: ['drop_callback', 'vendor_offer', 'update', 'status_update', 'eta_revised', 'on_the_way', 'arrival_confirm', 'drop_reached', 'closure_confirm', 'eta_check'].includes(purpose) ? 'out' : 'in',
     startedAt: d.metadata?.start_time_unix_secs ? new Date(d.metadata.start_time_unix_secs * 1000).toISOString() : null,
     endedAt: new Date().toISOString(), durationSec: duration, transcript, summary: d.analysis?.transcript_summary || null, sentiment,
     intent: purpose, dropFlag: dropped,
-    meta: { conversationId: d.conversation_id, web, terminationReason: term || null, callSuccessful: d.analysis?.call_successful ?? null, botDetected: BOT_Q.test(userText), tools: [...toolsUsed] },
+    meta: { conversationId: d.conversation_id, web, terminationReason: term || null, callSuccessful: d.analysis?.call_successful ?? null, botDetected: BOT_Q.test(userText), tools: [...toolsUsed], ...(review ? { review } : {}) },
   });
   calls.delete(d.conversation_id);
   if (dropped && isIndianMobile(phone)) await recoverDrop(phone, { web });
@@ -953,7 +992,7 @@ export function wireVoice() {
         call_purpose: 'vendor_offer', persona_name: V().personaName, partner_name: a.org, case_id: e.caseId, assignment_id: String(a.id),
         service: ISSUES[a.issue]?.t || a.issue, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''),
         accept_window_secs: config.engine.acceptTimer ? String(secs) : '', channel: 'phone', session_key: '', problem: brief.problem, case_details: brief.details,
-        eta_info: '', first_message: first,
+        eta_info: '', first_message: first, learned_scenarios: await learnedFor('vendor'),
       },
     }).catch((err) => log.warn(`[voice] vendor offer call failed: ${err.message}`));
   });
@@ -962,6 +1001,8 @@ export function wireVoice() {
   on('eta.vendor_set', (e) => e.caseId && callCustomerWithEta(e.caseId, e.data?.reason === 'revised' ? 'eta_revised' : 'status_update').catch((err) => log.warn(`[voice] status call ${e.caseId} failed: ${err.message}`)));
   // Partner's ETA passed without "Reached" → arrival-check call to the partner.
   on('eta.vendor_missed', (e) => e.caseId && !e.data?.human && callVendorEtaCheck(e.caseId).catch((err) => log.warn(`[voice] arrival check ${e.caseId} failed: ${err.message}`)));
+  // Closing call declined / missed → the one feedback question goes to the chat.
+  rings.onUnanswered((r) => r.purpose === 'closure_confirm' && askClosureInChat(r.caseId).catch((err) => log.warn(`[voice] closure question ${r.caseId} failed: ${err.message}`)));
   // Stop calls that are out of date (never the arrival / closure confirmation that the new status itself starts).
   on('vendor.arrived', (e) => e.caseId && rings.cancelRings(e.caseId, { except: ['arrival_confirm', 'closure_confirm'] }).catch(() => {}));
   on('case.closed', (e) => e.caseId && rings.cancelRings(e.caseId, { except: ['closure_confirm', 'drop_reached'] }).catch(() => {}));
@@ -1004,6 +1045,17 @@ export async function callCustomer(caseId, purpose, { once = false } = {}) {
   }
   if (!webCallsReady('customer')) return null;
   return rings.ring({ caseId, audience: 'customer', recipient: c.ring_to, purpose, once, data: { etaMin: upd.etaMin, partner: upd.partner } });
+}
+
+/**
+ * Will the closing call ask about this finished job? Then the chat doesn't. In-app calls only: there we know when a
+ * call wasn't taken and can ask in the chat instead.
+ */
+export const closureByCall = (c) => wantsCalls(c) && webCallsReady('customer') && !outboundReady();
+
+async function askClosureInChat(caseId) {
+  const c = await loadCase(caseId);
+  if (c?.status === 'completed' && !journey.feedbackDone(c)) await journey.pushToCustomer(caseId, 'COMPLETED', {}, { evenIfHuman: true });
 }
 
 /** After every case broadcast: one call per status for call-booked cases (dispatched → on the way, reached, done). */

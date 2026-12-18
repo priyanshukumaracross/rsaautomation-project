@@ -161,6 +161,72 @@ function Kpis() {
   );
 }
 
+const PURPOSE = {
+  web: 'Customer called', inbound: 'Customer called', status_update: 'Partner confirmed call', on_the_way: 'On-the-way call', eta_revised: 'Delay call', arrival_confirm: 'Arrival call',
+  drop_reached: 'Drop call', closure_confirm: 'Closing call', drop_callback: 'Call back', vendor_offer: 'Partner offer', eta_check: 'Partner arrival check',
+};
+
+function Lesson({ l, onChange }) {
+  const { showToast } = useCrm();
+  const [scenario, setScenario] = useState(l.scenario);
+  const [handling, setHandling] = useState(l.handling);
+  const [busy, setBusy] = useState(false);
+  const live = l.status === 'approved';
+  const changed = scenario !== l.scenario || handling !== l.handling;
+  const decide = async (status, msg) => {
+    setBusy(true);
+    try {
+      await api.post(`/api/crm/journey/learning/lessons/${l.id}`, { status, scenario, handling });
+      showToast(msg);
+      onChange();
+    } catch (e) {
+      showToast(e.message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card p stack" style={{ '--g': '10px' }}>
+      <div className="row between wrap">
+        <div className="row wrap"><span className={cx('badge nodot', live ? 'b-ok' : 'b-warn')}>{live ? 'In use' : 'Waiting for approval'}</span><span className="badge b-grey nodot">{l.agent === 'vendor' ? 'Partner bot' : 'Customer bot'}</span></div>
+        <span className="xs muted">Came up in {l.seenCount} call{l.seenCount === 1 ? '' : 's'}{live && l.reviewedBy ? ` · approved by ${l.reviewedBy}` : ''}</span>
+      </div>
+      <label className="f"><span>Situation</span><input value={scenario} maxLength={200} onChange={(e) => setScenario(e.target.value)} /></label>
+      <label className="f"><span>What the bot should do</span><textarea rows="2" value={handling} maxLength={300} onChange={(e) => setHandling(e.target.value)} /></label>
+      <div className="row wrap">
+        {(!live || changed) && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => decide('approved', 'Saved. The bot uses it from the next call')}><Ic n="check" c="s" /> {live ? 'Save' : 'Approve'}</button>}
+        <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide('rejected', live ? 'Removed from the bot' : 'Rejected')}>{live ? 'Stop using' : 'Reject'}</button>
+      </div>
+    </div>
+  );
+}
+
+/** What the voice bots got wrong, and what they could learn. Nothing is learned without approval here. */
+function Learning() {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState(null);
+  const load = useCallback(() => api.get('/api/crm/journey/learning?days=7').then((x) => { setD(x); setErr(null); }).catch((e) => setErr(e.message)), []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  if (err) return <div className="note bad"><Ic n="alert" c="s" /><span>Bot learning could not be loaded: {err}</span></div>;
+  if (!d) return null;
+  return (
+    <div className="stack" style={{ '--g': '12px' }}>
+      <h2 style={{ margin: 0 }}>Bot learning</h2>
+      <div className="xs muted">Every voice call is checked after it ends. Situations the bot could not handle well appear here as suggestions; it uses one only after you approve it. Nothing is learned from abusive calls.</div>
+      {d.lessons.length ? d.lessons.map((l) => <Lesson key={`${l.id}-${l.status}-${l.scenario}-${l.handling}`} l={l} onChange={load} />) : <div className="sm muted">No suggestions yet.</div>}
+      <h3 className="sm" style={{ margin: '4px 0 0' }}>Calls to check: {d.callsFlagged} of {d.callsReviewed} in the last {d.days} days</h3>
+      {d.flagged.map((c) => (
+        <div key={c.id} className="card p stack" style={{ '--g': '6px' }}>
+          <div className="row between wrap sm"><span><b>{PURPOSE[c.purpose] || c.purpose}</b>{c.caseId && <> · <Link className="mono" to={`/cases/${c.caseId}`}>{c.caseId}</Link></>}</span><span className="xs muted">{fDT(c.at)}</span></div>
+          {c.flags.map((f, i) => <div key={i} className="sm"><span className={cx('badge nodot', f.code === 'disrespect' || f.code === 'review_respectful' ? 'b-bad' : 'b-warn')}>{f.label}</span><div className="xs muted" style={{ marginTop: 4 }}>{f.quote}</div></div>)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function Journey() {
   const [status, setStatus] = useState('open');
   const tasks = useCrm((s) => s.tasks);
@@ -180,6 +246,7 @@ export function Journey() {
         <div className="tabs">{[['open', 'Open'], ['done', 'Resolved'], ['all', 'All']].map(([k, t]) => <button key={k} className={cx(status === k && 'on')} onClick={() => setStatus(k)}>{t}</button>)}</div></div>
       <div className="xs muted">Bots own every case until a rule fires: 2nd ETA breach or 2nd reassignment, not safe, asks for a person, verification fails twice, not understood twice, abuse / distress, legal · medical · police. The AI summary is written before you say hello.</div>
       {!loaded ? <div className="empty"><span className="spin" /></div> : list.length ? list.map((t) => <TaskCard key={t.id} t={t} onChange={load} />) : <div className="empty"><Ic n="check" c="l" /><b>Nothing waiting</b><span className="muted">The bots are handling every case.</span></div>}
+      <Learning />
     </div>
   );
 }

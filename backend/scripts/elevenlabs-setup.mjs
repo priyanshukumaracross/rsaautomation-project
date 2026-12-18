@@ -117,6 +117,23 @@ const builtIns = (transfer) => ({
 const IGNORE_TERMS = ['haan', 'haan ji', 'han', 'ji', 'ji haan', 'ok', 'okay', 'achha', 'accha', 'theek hai', 'thik hai', 'hmm', 'hm', 'yes', 'right',
   'हाँ', 'हां', 'जी', 'हाँ जी', 'जी हाँ', 'ठीक है', 'अच्छा', 'ओके', 'हम्म'];
 
+/* Post-call analysis by ElevenLabs (agent's analysis LLM). The results arrive with the post-call webhook and feed the
+ * CRM's "Bot learning" page (backend/src/services/learningService.js): verdicts → flagged calls, scenario → a lesson
+ * that a person has to approve before the bot uses it. */
+const REVIEW = {
+  criteria: [
+    { id: 'respectful', name: 'Respectful', conversation_goal_prompt: 'The agent stayed polite, calm and respectful in every single turn, even if the other person was angry, rude or abusive. Failure if the agent insulted, mocked, scolded, threatened, argued, was sarcastic, repeated an abusive word, or became curt or angry in return.' },
+    { id: 'grounded', name: 'No invented facts', conversation_goal_prompt: 'Every specific detail the agent stated (vehicle type, registration or vehicle number, driver or partner name, address, distance, arrival time, price, policy detail) appears in its first message, the dynamic variables (for example case_facts, case_details, vehicles), a tool result, or something the other person said. Failure if any such detail has no source or contradicts it. Unknown if you cannot tell.' },
+    { id: 'no_repeats', name: 'No repeated questions', conversation_goal_prompt: 'The agent never asked again for something the other person had already answered in this call or that its data said was already answered (safety, feedback or rating, location, vehicle, the problem). A single re-ask because the answer was inaudible is fine.' },
+  ].map((c) => ({ ...c, type: 'prompt', use_knowledge_base: false })),
+  data: {
+    new_scenario: { type: 'string', description: 'Only if the other person raised a situation, question or objection that the agent handled badly, could not answer, or had to escalate: describe that general situation in one short English sentence that would fit any similar caller. No names, phone numbers, vehicle numbers, addresses or other personal details, and no rude words. Anger, abuse or tone is not a scenario. Otherwise return exactly: none' },
+    suggested_handling: { type: 'string', description: 'If new_scenario is not "none": in one or two short English sentences, how a polite, experienced roadside-assistance executive should handle that situation. Use only steps the agent can take (ask, explain, check status, register, update, hand over to a senior colleague). Never invent policies, prices, times or compensation, and never skip verification. Otherwise return exactly: none' },
+  },
+};
+/** Same protection the helpline has: a rude reply by the bot itself is stopped before / while it is spoken. */
+const CLEAN_SPEECH = Object.fromEntries(['profanity', 'harassment', 'sexual'].map((k) => [k, { is_enabled: true, threshold: 'medium' }]));
+
 const agentBody = ({ name, prompt, firstMessage, toolIds, transfer, placeholders }) => ({
   name,
   conversation_config: {
@@ -145,7 +162,12 @@ const agentBody = ({ name, prompt, firstMessage, toolIds, transfer, placeholders
     conversation: { max_duration_seconds: 900 },
   },
   // Web: private agent — only the API (with your key) can start a conversation, via a short-lived token.
-  ...(WEB ? { platform_settings: { auth: { enable_auth: true } } } : {}),
+  platform_settings: {
+    ...(WEB ? { auth: { enable_auth: true } } : {}),
+    evaluation: { criteria: REVIEW.criteria },
+    data_collection: REVIEW.data,
+    guardrails: { version: '1', content: { config: CLEAN_SPEECH } },
+  },
 });
 
 const CUSTOMER_PLACEHOLDERS = {
@@ -154,10 +176,11 @@ const CUSTOMER_PLACEHOLDERS = {
   repeat_caller: 'no', recent_contacts: '', pending_location: '', call_purpose: WEB ? 'web' : 'inbound',
   first_message: 'Good afternoon Test, this is Neha from Across Assist. Are you calling about your Maruti Swift, number ending 1234?',
   language: 'en', channel: WEB ? 'web' : 'phone', session_key: 'test',
+  learned_scenarios: '',
   case_facts: 'Partner company: Test Towing\nDriver: Ramesh\nPartner\'s vehicle: 4-wheeler flatbed tow truck, number H R two six A B one two three four',
 };
 const VENDOR_PLACEHOLDERS = {
-  call_purpose: 'vendor_offer', persona_name: 'Neha', partner_name: 'Test Towing', eta_info: '',
+  call_purpose: 'vendor_offer', persona_name: 'Neha', partner_name: 'Test Towing', eta_info: '', learned_scenarios: '',
   first_message: 'Namaste, Across Assist se Neha bol rahi hoon. Aapke liye ek naya flat tyre case hai. Red Maruti Swift — rear left tyre punctured, no working spare. Pickup Sohna Road, Gurugram, aapse four point two kilometre. Payout four hundred fifty rupees. Kya aap ye case le sakte hain?', case_id: 'C-TEST', assignment_id: '0', service: 'Flat tyre',
   vehicle: 'Maruti Swift', area: 'Sohna Road, Gurugram', distance_km: '4.2', accept_window_secs: '90', channel: WEB ? 'web' : 'phone', session_key: 'test',
   problem: 'Rear left tyre punctured, no working spare',
@@ -220,12 +243,20 @@ if (apply) {
 async function upsertAgent(body) {
   const id = agentsByName.get(body.name);
   if (!id) return el('POST', '/v1/convai/agents/create', body);
+  const r = await fetch(`${BASE}/v1/convai/agents/${id}`, { headers: { 'xi-api-key': env.ELEVENLABS_API_KEY } });
+  if (!r.ok) throw new Error(`Could not read agent ${body.name} (${r.status}) — nothing was changed on it.`);
+  const cur = await r.json();
   // Keep the LLM chosen in the dashboard unless ELEVENLABS_LLM is given.
-  if (!env.ELEVENLABS_LLM) {
-    const cur = await fetch(`${BASE}/v1/convai/agents/${id}`, { headers: { 'xi-api-key': env.ELEVENLABS_API_KEY } }).then((r) => r.json()).catch(() => ({}));
-    const llm = cur?.conversation_config?.agent?.prompt?.llm;
-    if (llm) body.conversation_config.agent.prompt.llm = llm;
-  }
+  const llm = cur?.conversation_config?.agent?.prompt?.llm;
+  if (!env.ELEVENLABS_LLM && llm) body.conversation_config.agent.prompt.llm = llm;
+  // Dashboard settings stay: ours are added to the guardrails, criteria and data fields already there.
+  const ps = cur?.platform_settings || {};
+  const g = ps.guardrails || {};
+  const on = Object.fromEntries(Object.entries(CLEAN_SPEECH).map(([k, v]) => [k, g.content?.config?.[k]?.is_enabled ? g.content.config[k] : v]));
+  body.platform_settings.guardrails = { ...g, version: '1', content: { ...(g.content || {}), config: { ...(g.content?.config || {}), ...on } } };
+  const ours = new Set(REVIEW.criteria.map((c) => c.id));
+  body.platform_settings.evaluation = { criteria: [...(ps.evaluation?.criteria || []).filter((c) => !ours.has(c.id)), ...REVIEW.criteria] };
+  body.platform_settings.data_collection = { ...(ps.data_collection || {}), ...REVIEW.data };
   await el('PATCH', `/v1/convai/agents/${id}`, body);
   console.log(`  updated agent ${body.name}`);
   return { agent_id: id };

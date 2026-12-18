@@ -595,6 +595,9 @@ const STATE_LABEL = {
   cancelled: { en: 'cancelled', hi: 'रद्द' },
 };
 
+/** The customer has been asked about the finished job and answered (rating, comment, or yes / no): never ask again. */
+export const feedbackDone = (c) => c.rating != null || !!c.csat_comment || c.closure_confirmed != null;
+
 export function caseState(c) {
   const live = c.eta_min ?? null;
   const left = minsUntil(c.promised_by);
@@ -606,7 +609,7 @@ export function caseState(c) {
     service: ISSUES[c.issue]?.t || c.issue, vehicle: { registration: v.reg, makeModel: `${v.make || ''} ${v.model || ''}`.trim() },
     partner: c.vendor_row ? { name: c.vendor_row.org, driver: c.driver?.name || null, phone: c.driver?.phone || c.vendor_row.mobile || null, vehicleNo: c.tow_vehicle?.plate || null } : null,
     etaMinutes: eta, liveEtaMin: live, promisedEtaMin: c.promised_eta_min ?? null, promisedBy: c.promised_by ?? null,
-    breachCount: c.breach_count ?? 0, reassignCount: c.reassign_count ?? 0, owner: c.owner || 'bot', safety: !!c.safety,
+    breachCount: c.breach_count ?? 0, reassignCount: c.reassign_count ?? 0, owner: c.owner || 'bot', safety: !!c.safety, rating: c.rating ?? null, feedbackDone: feedbackDone(c),
     location: c.incident?.line1 || null, trackingUrl: trackUrl(c.id), createdAt: c.created_at, completedAt: c.completed_at || null,
   };
 }
@@ -618,7 +621,6 @@ export function openingFor(first, s) {
   const who = s.partner ? String(s.partner.driver || s.partner.name).replace(/\s+(ji|जी)$/i, '') : null;
   const eta = s.etaMinutes;
   const end = String(s.caseId || '').slice(-4); // "number ending 0082" — never the full id (it is read out badly)
-  const veh = s.vehicle?.makeModel || null;
   switch (s.state) {
     case 'searching':
       return {
@@ -641,8 +643,9 @@ export function openingFor(first, s) {
       };
     case 'completed':
       return {
-        en: `${n.en}your ${veh ? `${veh} ` : ''}request was completed today. All good, or do you need help with something new?`,
-        hi: `${n.hi}आज आपकी ${veh ? `${veh} वाली ` : ''}request पूरी हुई थी। सब ठीक है, या कोई नई मदद चाहिए?`,
+        // The finished job has its own closing call / chat question. Never "was everything fine?" again here.
+        en: `${n.en}what can I help you with?`,
+        hi: `${n.hi}बताइए, क्या मदद करूँ?`,
       };
     default:
       return null;

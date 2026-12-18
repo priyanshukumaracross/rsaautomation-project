@@ -383,6 +383,9 @@ export async function handleCustomer(s, inbound, msg) {
     const [, caseId, n] = id.split(':');
     await crm.rateCase(caseId, Number(n));
     log(s.phone, 'crm', `Customer rated ${caseId}: ${'⭐'.repeat(Number(n))}`);
+    // The open question is asked once per request, even if they tap the stars again.
+    if ((s.feedbackAsked ||= []).includes(caseId)) return wa.sendText(s.phone, tt(s, 'feedbackThanks'));
+    s.feedbackAsked = [...s.feedbackAsked, caseId].slice(-20);
     // Stage 11: one open question after the score. An empty "what's the problem?" step left over from earlier
     // is dropped, so the answer is taken as feedback and not as a new breakdown.
     if (s.stage === 'await_problem' && !s.draft.categoryCode) setStage(s, 'idle');

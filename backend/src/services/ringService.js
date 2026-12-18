@@ -62,11 +62,16 @@ export async function claimRing(id, audience, recipient) {
   return r ? ringView(r) : null;
 }
 
+/** Someone wants to know when a call wasn't taken (declined / missed), e.g. to ask in the chat instead. */
+let unanswered = () => {};
+export const onUnanswered = (fn) => { unanswered = fn; };
+
 export async function declineRing(id, audience, recipient) {
   const r = await db.one(
-    `UPDATE voice_rings SET status = 'declined' WHERE id = $1 AND audience = $2 AND recipient = $3 AND status = 'ringing' RETURNING id`,
+    `UPDATE voice_rings SET status = 'declined' WHERE id = $1 AND audience = $2 AND recipient = $3 AND status = 'ringing' RETURNING id, case_id, audience, purpose`,
     [Number(id), audience, String(recipient)],
   );
+  if (r) unanswered({ caseId: r.case_id, audience: r.audience, purpose: r.purpose });
   return !!r;
 }
 
@@ -82,7 +87,10 @@ export async function cancelRings(caseId, { audience = null, purpose = null, exc
 
 /** Unanswered rings → missed (called from the journey sweeper). */
 export async function expireRings() {
-  const rows = await db.many(`UPDATE voice_rings SET status = 'missed' WHERE status = 'ringing' AND expires_at < now() RETURNING id, audience, recipient`);
-  for (const r of rows) emit(r.audience, r.recipient, { cancelled: r.id });
+  const rows = await db.many(`UPDATE voice_rings SET status = 'missed' WHERE status = 'ringing' AND expires_at < now() RETURNING id, case_id, audience, recipient, purpose`);
+  for (const r of rows) {
+    emit(r.audience, r.recipient, { cancelled: r.id });
+    unanswered({ caseId: r.case_id, audience: r.audience, purpose: r.purpose });
+  }
   return rows.length;
 }
