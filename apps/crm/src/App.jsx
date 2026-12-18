@@ -11,9 +11,10 @@ import { Policies, NewPolicy, PolicyDetail } from './pages/policies.jsx';
 import { VendorForm } from './pages/vendorForm.jsx';
 import { WhatsApp } from './pages/whatsapp.jsx';
 import { Journey } from './pages/journey.jsx';
+import { Recordings } from './pages/recordings.jsx';
 import logo from './assets/logo.png';
 
-const TITLES = [['/automation', 'Automation — human queue & call quality'], ['/whatsapp', 'Live chat (AI assistant hand-offs)'], ['/vendors/new', 'Add partner'], ['/vendors/', 'Partner'], ['/policies/new', 'Issue a policy'], ['/policies/', 'Policy'], ['/policies', 'Policies'], ['/cases/', 'Case'], ['/cases', 'Cases'], ['/vendors', 'Partners'], ['/new', 'New case (call centre)'], ['/events', 'Event log'], ['/', 'Live operations']];
+const TITLES = [['/recordings', 'Call recordings'], ['/automation', 'Automation — human queue & call quality'], ['/whatsapp', 'Live chat (AI assistant hand-offs)'], ['/vendors/new', 'Add partner'], ['/vendors/', 'Partner'], ['/policies/new', 'Issue a policy'], ['/policies/', 'Policy'], ['/policies', 'Policies'], ['/cases/', 'Case'], ['/cases', 'Cases'], ['/vendors', 'Partners'], ['/new', 'New case (call centre)'], ['/events', 'Event log'], ['/', 'Live operations']];
 
 function Shell() {
   const { user, logout, connected, cases, waChats, tasks } = useCrm();
@@ -31,6 +32,7 @@ function Shell() {
         <NavLink to="/cases" className="nav"><Ic n="list" c="s" />Cases{attention > 0 && <span className="cnt">{attention}</span>}</NavLink>
         <NavLink to="/automation" className="nav"><Ic n="headset" c="s" />Human queue{openTasks.length > 0 && <span className="cnt" style={urgent ? undefined : { background: 'var(--ink-3)' }}>{openTasks.length}</span>}</NavLink>
         <NavLink to="/whatsapp" className="nav"><Ic n="msg" c="s" />Live chat{waWaiting > 0 && <span className="cnt">{waWaiting}</span>}</NavLink>
+        <NavLink to="/recordings" className="nav"><Ic n="phone" c="s" />Call recordings</NavLink>
         <NavLink to="/new" className="nav"><Ic n="plus" c="s" />New case</NavLink>
         <NavLink to="/policies" className="nav"><Ic n="shield" c="s" />Policies</NavLink>
         <NavLink to="/vendors" className="nav"><Ic n="users" c="s" />Partners</NavLink>
@@ -53,6 +55,7 @@ function Shell() {
             <Route path="/new" element={<NewCase />} />
             <Route path="/events" element={<Events />} />
             <Route path="/automation" element={<Journey />} />
+            <Route path="/recordings" element={<Recordings />} />
             <Route path="/whatsapp" element={<WhatsApp />} />
             <Route path="/whatsapp/:phone" element={<WhatsApp />} />
             <Route path="*" element={<Navigate to="/" replace />} />

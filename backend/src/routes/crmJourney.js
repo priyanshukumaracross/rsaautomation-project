@@ -1,10 +1,14 @@
 /** CRM — automation journey: human queue, AI case summary, bot/human ownership, KPIs. */
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { requireRole } from '../lib/auth.js';
 import { parse, z } from '../lib/validate.js';
 import { notFound } from '../lib/errors.js';
 import * as journey from '../services/journeyService.js';
+import { callsOfCase, recordingAudio, recordings } from '../services/recordingService.js';
+import { log } from '../lib/logger.js';
 import { decideLesson, learningOverview } from '../services/learningService.js';
 
 const r = Router();
@@ -49,6 +53,22 @@ r.get('/cases/:id/interactions', async (req, res) => {
 r.get('/kpis', async (req, res) => {
   const { days } = parse(z.object({ days: z.coerce.number().int().min(1).max(90).default(7) }), req.query);
   res.json(await journey.kpis({ days }));
+});
+
+// Call recordings: per case, all cases, and the audio itself (proxied, so the provider key stays here).
+r.get('/cases/:id/calls', async (req, res) => res.json(await callsOfCase(req.params.id)));
+r.get('/recordings', async (req, res) => {
+  const b = parse(z.object({ q: z.string().trim().max(80).default(''), page: z.coerce.number().int().min(0).max(5000).default(0), unlinked: z.enum(['true', 'false']).default('false') }), req.query);
+  res.json(await recordings({ ...b, unlinked: b.unlinked === 'true' }));
+});
+r.get('/recordings/:id/audio', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) throw notFound('There is no recording for this call.');
+  const audio = await recordingAudio(id);
+  log.info(`[recordings] call ${id} opened by crm:${req.auth.sub}`);
+  res.setHeader('content-type', audio.headers.get('content-type') || 'audio/mpeg');
+  res.setHeader('cache-control', 'private, no-store');
+  await pipeline(Readable.fromWeb(audio.body), res).catch(() => res.destroy()); // listener left / provider cut off mid-way
 });
 
 // Bot learning: calls the quality check flagged + lessons waiting for approval.

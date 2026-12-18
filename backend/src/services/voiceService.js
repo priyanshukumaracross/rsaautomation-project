@@ -882,6 +882,17 @@ const BOT_Q = /\b(robot|bot|machine|computer|recorded voice|real person|insaan|i
 const ANGRY = /\b(worst|useless|bakwas|bekaar|complaint|cheat|fraud|pagal|ghatiya|bewakoof)\b/i;
 const DISTRESS = /\b(accident|injur|hurt|blood|khoon|chot|scared|darr|help me|bachao)\b/i;
 
+/**
+ * Which case a call belongs to when nothing was registered on it: the partner's offer, or the customer asking about
+ * their open request. (Kept apart from drop recovery, which only looks at cases handled during the call.)
+ */
+async function caseOfCall({ sess, phone, openCaseId }) {
+  if (sess?.aid) return (await db.one('SELECT case_id FROM assignments WHERE id = $1', [Number(sess.aid)]))?.case_id || null;
+  // open_case_id comes back through the browser: only accepted for a case of this caller.
+  if (openCaseId && phone) return (await db.one('SELECT c.id FROM cases c JOIN customers cu ON cu.id = c.customer_id WHERE c.id = $1 AND (cu.mobile = $2 OR c.whatsapp = $2)', [String(openCaseId), phone]))?.id || null;
+  return null;
+}
+
 export async function onPostCall(evt) {
   const type = evt?.type;
   const d = evt?.data || {};
@@ -904,6 +915,7 @@ export async function onPostCall(evt) {
   const toolsUsed = new Set((d.transcript || []).flatMap((x) => (x.tool_calls || []).map((tc) => tc.tool_name || tc.name)).filter(Boolean));
   const row = await db.one('SELECT case_id FROM interactions WHERE ext_id = $1', [extId(d.conversation_id)]);
   const caseId = st.caseId || row?.case_id || sess?.cs || null;
+  const aboutCase = caseId || (await caseOfCall({ sess, phone, openCaseId: dyn.open_case_id }));
   const duration = d.metadata?.call_duration_secs ?? null;
   const term = String(d.metadata?.termination_reason || '');
   const agentEnded = /end_call|agent|transfer/i.test(term) || toolsUsed.has('end_call') || toolsUsed.has('transfer_to_number') || toolsUsed.has('escalate');
@@ -918,7 +930,7 @@ export async function onPostCall(evt) {
   }).catch((e) => (log.warn(`[voice] call review failed: ${e.message}`), null));
 
   await journey.logInteraction({
-    extId: extId(d.conversation_id), caseId, phone, channel: 'voice', direction: ['drop_callback', 'vendor_offer', 'update', 'status_update', 'eta_revised', 'on_the_way', 'arrival_confirm', 'drop_reached', 'closure_confirm', 'eta_check'].includes(purpose) ? 'out' : 'in',
+    extId: extId(d.conversation_id), caseId: aboutCase, phone, channel: 'voice', direction: ['drop_callback', 'vendor_offer', 'update', 'status_update', 'eta_revised', 'on_the_way', 'arrival_confirm', 'drop_reached', 'closure_confirm', 'eta_check'].includes(purpose) ? 'out' : 'in',
     startedAt: d.metadata?.start_time_unix_secs ? new Date(d.metadata.start_time_unix_secs * 1000).toISOString() : null,
     endedAt: new Date().toISOString(), durationSec: duration, transcript, summary: d.analysis?.transcript_summary || null, sentiment,
     intent: purpose, dropFlag: dropped,

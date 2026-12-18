@@ -679,3 +679,51 @@ test('feedback is requested once: by the closing call, or in the chat only when 
     srv.close();
   }
 });
+
+test('call recordings: calls are linked to their case, listed, searchable, and the audio is proxied for CRM users only', async () => {
+  const rec = await import('../src/services/recordingService.js');
+  const { createApp } = await import('../src/app.js');
+  const { signToken } = await import('../src/lib/auth.js');
+  await db.query('UPDATE plans SET included = 99 WHERE id = (SELECT current_plan_id FROM vehicles WHERE id = $1)', [vehicleId]); // earlier tests used up the plan
+  await withWebVoice(async () => {
+    const { id } = await offeredCase();
+    const offer = (await voice.startVendorWebCall('VND-1042', id)).dynamicVariables;
+    const turns = [bot('Namaste, naya case hai.'), user('haan le lunga')];
+    await voice.onPostCall(finishedCall('rec-offer', { turns, purpose: 'vendor_offer', vars: offer }));
+    // The customer calls about the open request without registering anything.
+    const web = (await voice.startCustomerWebCall(customerId, {})).dynamicVariables;
+    assert.equal(web.open_case_id, id);
+    await voice.onPostCall(finishedCall('rec-web', { turns, purpose: 'web', vars: web }));
+    // A case id from the browser that isn't this caller's is not accepted.
+    await voice.onPostCall(finishedCall('rec-forged', { turns, vars: { open_case_id: id } }));
+
+    const calls = await rec.callsOfCase(id);
+    assert.deepEqual(calls.map((c) => [c.purpose, c.with]).sort(), [['vendor_offer', 'partner'], ['web', 'customer']]);
+    assert.ok((await rec.recordings({ q: id })).cases[0].calls.length === 2);
+    assert.equal((await rec.recordings({ q: '%' })).cases.length, 0, 'wildcards are plain text');
+    assert.ok((await rec.recordings({ unlinked: true })).calls.length >= 1);
+
+    const inner = globalThis.fetch;
+    globalThis.fetch = async (url, o) => (String(url).endsWith('/conversations/rec-offer/audio') ? new Response('mp3-bytes', { headers: { 'content-type': 'audio/mpeg' } })
+      : String(url).endsWith('/audio') && String(url).includes('/v1/convai/') ? new Response('{}', { status: 404 }) : inner(url, o));
+    const srv = createApp().listen(0);
+    await new Promise((r) => srv.on('listening', r));
+    try {
+      const u = `http://127.0.0.1:${srv.address().port}/api/crm/journey`;
+      const as = (role) => ({ headers: { authorization: `Bearer ${signToken({ sub: 1, role }, '5m')}` } });
+      const call = (c) => `${u}/recordings/${calls.find((x) => x.purpose === c).id}/audio`;
+      assert.equal((await fetch(call('web'))).status, 401);
+      assert.equal((await fetch(call('web'), as('customer'))).status, 403);
+      assert.equal((await fetch(call('web'), as('vendor'))).status, 403);
+      const ok = await fetch(call('vendor_offer'), as('crm'));
+      assert.equal(ok.headers.get('content-type'), 'audio/mpeg');
+      assert.equal(await ok.text(), 'mp3-bytes');
+      assert.equal((await fetch(call('web'), as('crm'))).status, 404, 'missing at the provider');
+      assert.equal((await fetch(`${u}/recordings/abc/audio`, as('crm'))).status, 404);
+      assert.equal((await (await fetch(`${u}/recordings?q=${id}`, as('crm'))).json()).cases.length, 1);
+    } finally {
+      srv.close();
+      globalThis.fetch = inner;
+    }
+  });
+});

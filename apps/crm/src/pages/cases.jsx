@@ -6,6 +6,7 @@ import { api } from '../lib/api.js';
 import { Ic, cx, StatusBadge, OpsMap, MARKERS, Modal, fDT, fTime, fTimeS, ago, dur, useTick, partnerPosition, GpsBadge } from '../ui.jsx';
 import { remainingPath, routePoints } from '@rsa/shared/livemap';
 import { JourneyPanel } from './journey.jsx';
+import { CaseCalls } from './recordings.jsx';
 
 const TABS = [['active', 'Active'], ['attention', 'Needs attention'], ['searching', 'Searching'], ['enroute', 'En route'], ['completed', 'Completed'], ['cancelled', 'Cancelled'], ['', 'All']];
 
@@ -218,6 +219,7 @@ export function CaseDetail() {
             <OpsMap items={items} lines={lines} fitKey={`${c.status}:${!!pos?.ll}:${pos?.vid}`} fitPoints={[c.loc, c.tow ? c.drop : null, pos?.ll].filter(Boolean)} />
             {c.eta != null && active && c.partnerLoc && <div className="legend"><span>ETA {c.eta} min · {c.distanceKm} km {c.partnerRoute?.source === 'osrm' ? 'by road' : '(estimate)'} · last ping {ago(c.partnerLoc.at)}{c.partnerLoc.source === 'sim' ? ' (simulated)' : ''}</span></div>}
           </div>
+          <CaseCalls c={c} />
           <div className="card">
             <div className="card-h"><h2>Assignment history</h2><span className="xs muted">{d.assignments.length} offer(s)</span></div>
             <table className="t"><thead><tr><th>Partner</th><th>Offered</th><th>Accepted</th><th>Dispatched</th><th>Distance</th><th>Payout</th><th>Outcome</th></tr></thead><tbody>

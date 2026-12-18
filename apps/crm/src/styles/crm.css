@@ -191,3 +191,13 @@ select.input { appearance: auto; }
 .wa-side { width: 300px; flex: 0 0 300px; }
 .wa-side .kv { grid-template-columns: 90px 1fr; }
 @media (max-width: 1200px) { .wa-main { flex-direction: column; } .wa-side { width: auto; flex: none; } }
+
+/* ---------- call recordings ---------- */
+.rec { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.card-h + .rec, .card > .rec:first-child { border-top: 0; }
+.rec audio { width: 100%; height: 40px; }
+.rec-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 18px; }
+.rec-x { display: flex; align-items: center; gap: 10px; background: none; border: 0; text-align: left; cursor: pointer; padding: 4px 0; }
+.rec-t { max-height: 320px; overflow: auto; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; line-height: 1.5; }
+.rec-t > div { display: grid; grid-template-columns: 40px 1fr; gap: 8px; align-items: baseline; }
+.rec-t .link:disabled { color: var(--ink-3); cursor: default; }

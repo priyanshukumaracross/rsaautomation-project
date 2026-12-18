@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useCrm } from '../store.js';
 import { api } from '../lib/api.js';
+import { PURPOSE } from './recordings.jsx';
 import { Ic, cx, Modal, fDT, fTime, ago, useTick } from '../ui.jsx';
 
 const KIND = {
@@ -161,11 +162,6 @@ function Kpis() {
   );
 }
 
-const PURPOSE = {
-  web: 'Customer called', inbound: 'Customer called', status_update: 'Partner confirmed call', on_the_way: 'On-the-way call', eta_revised: 'Delay call', arrival_confirm: 'Arrival call',
-  drop_reached: 'Drop call', closure_confirm: 'Closing call', drop_callback: 'Call back', vendor_offer: 'Partner offer', eta_check: 'Partner arrival check',
-};
-
 function Lesson({ l, onChange }) {
   const { showToast } = useCrm();
   const [scenario, setScenario] = useState(l.scenario);
@@ -191,8 +187,8 @@ function Lesson({ l, onChange }) {
         <div className="row wrap"><span className={cx('badge nodot', live ? 'b-ok' : 'b-warn')}>{live ? 'In use' : 'Waiting for approval'}</span><span className="badge b-grey nodot">{l.agent === 'vendor' ? 'Partner bot' : 'Customer bot'}</span></div>
         <span className="xs muted">Came up in {l.seenCount} call{l.seenCount === 1 ? '' : 's'}{live && l.reviewedBy ? ` · approved by ${l.reviewedBy}` : ''}</span>
       </div>
-      <label className="f"><span>Situation</span><input value={scenario} maxLength={200} onChange={(e) => setScenario(e.target.value)} /></label>
-      <label className="f"><span>What the bot should do</span><textarea rows="2" value={handling} maxLength={300} onChange={(e) => setHandling(e.target.value)} /></label>
+      <label className="f"><span>Situation</span><input className="input" value={scenario} maxLength={200} onChange={(e) => setScenario(e.target.value)} /></label>
+      <label className="f"><span>What the bot should do</span><textarea className="input" rows="2" value={handling} maxLength={300} onChange={(e) => setHandling(e.target.value)} /></label>
       <div className="row wrap">
         {(!live || changed) && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => decide('approved', 'Saved. The bot uses it from the next call')}><Ic n="check" c="s" /> {live ? 'Save' : 'Approve'}</button>}
         <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => decide('rejected', live ? 'Removed from the bot' : 'Rejected')}>{live ? 'Stop using' : 'Reject'}</button>
