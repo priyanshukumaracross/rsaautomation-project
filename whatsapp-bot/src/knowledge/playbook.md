@@ -36,6 +36,15 @@
 - On a road or highway: hazard lights on, wait at a safe distance from moving traffic, behind the crash barrier if it is safe to step out.
 - Alone at night / woman alone / children / elderly: priority, hazard lights on, doors locked, don't open for strangers; match the partner's name and vehicle number before opening; 112 if ever unsafe.
 - Typing while driving: ask them to stop safely first, then continue.
+- Gas smell or hissing (CNG / LPG), burning plastic smell, an EV battery smoking, swelling or popping: switch off, don't restart, move away from the vehicle; 112 if there is fire.
+- Water / flooded road: don't try to start it again (it can wreck the engine); it will be towed.
+- Wrong fuel filled: "This happens to a lot of people." Don't start the engine; it will be towed and drained (draining is paid).
+- Child or pet locked inside a car: emergency, priority hand-over.
+
+## Fix on the spot first (Across Assist RSA playbook)
+- Most breakdowns are fixed where the vehicle is: battery jump-start, tyre change or puncture repair, fuel delivery (up to 5 L for a car, 2 L for a two-wheeler; fuel paid by the customer), spare key, chain / cable on the spot. Towing is for vehicles that can't move safely or can't be fixed there.
+- The right tow vehicle is chosen from our vehicle master automatically (EVs, 4x4 / AWD, automatics and luxury cars go on a flatbed; three-wheelers on a three-wheeler flatbed; heavy bikes on a mini truck). Never promise a specific tow vehicle yourself.
+- Anything not covered (fuel itself, parts, tyre or battery replacement, crane / Hydra extraction, extra distance) is said plainly before booking; never call it free.
 - Damaged vehicle (leak, overheating, smoke, brakes): strongly advise not to drive it; towing is the safer option. If they insist, respect the decision and give precautions (drive slowly, hazard lights, watch the temperature, stop if it rises).
 
 ## De-escalation: L-A-S-T (angry or upset customer)

@@ -143,6 +143,7 @@ function JobOffer({ c }) {
             <div><dt>Payout</dt><dd>₹{c.payout}</dd></div></dl>
           <div className="desc"><small>Breakdown / incident description</small>{c.desc}</div>
           {c.remarks && <div className="desc rem"><small>Customer remarks</small>{c.remarks}</div>}
+          {c.towing && <div className="desc"><small>Tow vehicle to send</small><b>{c.towing.labels.filter((x) => !/hydra/i.test(x)).join(' or ')}</b>{c.towing.fleet.includes('UL') ? '' : ' — no under-lift'}. {c.towing.reason}.{c.towing.fleet[0] === 'Hydra' ? ' Recovery (Hydra / crane) needed first.' : ''}{c.towing.toEvDealer ? ` Electric: to the ${c.towing.toEvDealer} unless the customer chose another drop.` : ''}{c.towing.notes.length ? <div className="xs muted" style={{ marginTop: 4 }}>{c.towing.notes.join(' ')}</div> : null}</div>}
           {c.waUpdates && <div className="desc"><small>Chat updates</small>The customer gets your status updates (accepted, on the way, reached, completed) in their chat automatically.</div>}</div>
         {c.intake && <IntakeCard k={c.intake} />}
         <div className="sec-card"><h3><Ic n="user" c="xs" /> Customer</h3><CustBlock c={c} /></div>
@@ -183,7 +184,8 @@ function JobDispatch({ c }) {
         {hot && <div className="alarm-band" style={{ margin: 0 }} role="alert"><Ic n="alert" /><span>{`URGENT: Only ${Math.max(1, Math.ceil(rem / 1000))} seconds remaining to dispatch the vehicle. Failure to dispatch within the stipulated time will result in the case being reassigned to another service partner.`}</span></div>}
         <div className="sec-card"><h3><Ic n="wrench" c="xs" /> Service requirement</h3>
           <div className="row"><span className="svc-ic"><Ic n={svc.ic} /></span><div className="grow"><b className="h-s">{svc.t}</b><div className="sm muted">{c.distKm} km to incident{c.tow ? ` · ${c.dropKm} km to drop` : ''}</div></div></div>
-          <div className="desc"><small>Incident description</small>{c.desc}</div>{c.remarks && <div className="desc rem"><small>Customer remarks</small>{c.remarks}</div>}</div>
+          <div className="desc"><small>Incident description</small>{c.desc}</div>{c.remarks && <div className="desc rem"><small>Customer remarks</small>{c.remarks}</div>}
+          {c.towing && <div className="desc"><small>Tow vehicle to send</small><b>{c.towing.labels.filter((x) => !/hydra/i.test(x)).join(' or ')}</b>{c.towing.fleet.includes('UL') ? '' : ' — no under-lift'}. {c.towing.reason}.{c.towing.fleet[0] === 'Hydra' ? ' Recovery (Hydra / crane) needed first.' : ''}{c.towing.toEvDealer ? ` Electric: to the ${c.towing.toEvDealer} unless the customer chose another drop.` : ''}{c.towing.notes.length ? <div className="xs muted" style={{ marginTop: 4 }}>{c.towing.notes.join(' ')}</div> : null}</div>}</div>
         {c.intake && <IntakeCard k={c.intake} />}
         <div className="sec-card"><h3><Ic n="tow" c="xs" /> Vehicle & driver details</h3>
           <p className="sm muted" style={{ margin: 0 }}>Shared with Across Assist and the customer when you dispatch.</p>

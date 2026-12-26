@@ -272,6 +272,7 @@ test('vendor answers an offer by voice: window extended, session bound to the as
     assert.equal(s.dynamicVariables.accept_window_secs, config.engine.acceptTimer ? s.dynamicVariables.accept_window_secs : '');
     // The opening line carries the whole job — not just "Vehicle won't move".
     const fm = s.dynamicVariables.first_message;
+    assert.match(fm, /^Namaste, Across Assist se \S+ bol rahi hoon\. Ye call quality aur gunvatta ke liye record ki ja rahi hai\. /, 'recording line right after the introduction');
     assert.match(fm, /naya .* case hai/);
     assert.match(fm, /Pickup /);
     assert.match(fm, /aapse three point two kilometre/);
@@ -366,6 +367,7 @@ test('vendor-led ETA: partner ETA + 10 → customer call; ETA missed → partner
     const cs = await voice.startCustomerWebCall(customerId, { ringId: cr.id });
     assert.equal(cs.dynamicVariables.call_purpose, 'status_update');
     assert.match(cs.dynamicVariables.first_message, /(twenty-nine|thirty) (मिनट|minutes)/);
+    assert.match(cs.dynamicVariables.first_message, /(यह call quality और गुणवत्ता के लिए record की जा रही है।|This call is being recorded for quality purposes\.)/);
     assert.equal(voice.readSession(cs.dynamicVariables.session_key).cs, id);
     await assert.rejects(voice.startCustomerWebCall(customerId, { ringId: cr.id }), /call has ended/, 'a ring is answered once');
 
@@ -378,6 +380,7 @@ test('vendor-led ETA: partner ETA + 10 → customer call; ETA missed → partner
     const vs = await voice.startVendorWebCall('VND-1042', id, { ringId: vr.id });
     assert.equal(vs.dynamicVariables.call_purpose, 'eta_check');
     assert.match(vs.dynamicVariables.first_message, /twenty minute/);
+    assert.match(vs.dynamicVariables.first_message, /Ye call quality aur gunvatta ke liye record ki ja rahi hai\./);
     assert.match(vs.dynamicVariables.eta_info, /20 minutes/);
 
     // Partner gives a revised ETA → customer promise = revised + buffer, and the customer is rung again.
@@ -393,6 +396,7 @@ test('vendor-led ETA: partner ETA + 10 → customer call; ETA missed → partner
     const cs2 = await voice.startCustomerWebCall(customerId, { ringId: cr2.id });
     assert.match(cs2.dynamicVariables.first_message, /(माफ़ कीजिए|sorry)/);
     assert.match(cs2.dynamicVariables.first_message, /(फिर से|again)/, 'a second call does not re-introduce itself');
+    assert.match(cs2.dynamicVariables.first_message, /(record की जा रही है|being recorded)/, 'every call is recorded, so every call says so');
     assert.match(cs2.dynamicVariables.first_message, /(seventeen|eighteen) (मिनट|minutes)/);
 
     // Second miss → a senior colleague (no more automatic calls).
@@ -726,4 +730,80 @@ test('call recordings: calls are linked to their case, listed, searchable, and t
       globalThis.fetch = inner;
     }
   });
+});
+
+test('recording disclosure: said once, right after the introduction, on every customer opening', async () => {
+  for (const purpose of ['inbound', 'web', 'drop_callback']) {
+    for (const phone of ['9999999999', '9000000001']) {
+      const fm = (await voice.initiationFor(phone, { purpose })).dynamic_variables.first_message;
+      const line = /[ऀ-ॿ]/.test(fm) ? voice.RECORDING_LINE.hi : voice.RECORDING_LINE.en;
+      assert.equal(fm.split(line).length - 1, 1, `${purpose}/${phone}: exactly once — ${fm}`);
+      const intro = fm.slice(0, fm.indexOf(line)).trim();
+      assert.match(intro, /Across Assist.*[।.]$/, `${purpose}: introduction comes first — ${fm}`);
+    }
+  }
+  assert.equal(voice.withRecordingLine('Hello, this is Neha from Across Assist. How can I help?', 'en'), 'Hello, this is Neha from Across Assist. This call is being recorded for quality purposes. How can I help?');
+});
+
+test('vehicle master: the playbook\'s tow method per vehicle and situation', async () => {
+  const { towPlan, fleetTypesFor } = await import('@rsa/shared');
+  const plan = (v, cond) => towPlan(v, cond).fleet;
+  // Cars: flatbed by default; under-lift only for a known 2WD manual from a make the master allows.
+  assert.deepEqual(plan({ kind: 'car', make: 'Maruti Suzuki', model: 'Swift', fuel: 'Petrol', transmission: 'manual' }), ['4W FBT', 'UL', '4W ZeroDegree']);
+  assert.ok(!plan({ kind: 'car', make: 'Maruti Suzuki', model: 'Swift', fuel: 'Petrol' }).includes('UL'), 'gearbox not known → safer path');
+  assert.deepEqual(towPlan({ kind: 'car', make: 'Maruti Suzuki', model: 'Swift', fuel: 'Petrol' }).ask[0], 'transmission');
+  for (const v of [
+    { make: 'Maruti Suzuki', model: 'Baleno AGS', fuel: 'Petrol' }, // automatic
+    { make: 'Tata', model: 'Nexon EV', fuel: 'Electric', transmission: 'automatic' }, // EV
+    { make: 'Mahindra', model: 'Thar', fuel: 'Diesel', transmission: 'manual' }, // body-on-frame / 4x4
+    { make: 'Toyota', model: 'Innova Crysta', fuel: 'Diesel', transmission: 'manual' }, // RWD MPV
+    { make: 'Maruti Suzuki', model: 'Jimny', fuel: 'Petrol', transmission: 'manual' }, // 4WD
+    { make: 'Hyundai', model: 'Creta', fuel: 'Petrol', transmission: 'manual', drivetrain: 'awd' },
+    { make: 'Toyota', model: 'Urban Cruiser Hyryder', fuel: 'Petrol', transmission: 'manual' }, // Toyota: only Glanza / Taisor / Rumion
+    { make: 'Skoda', model: 'Kodiaq', fuel: 'Petrol' },
+    { make: 'Zeekr', model: 'X', fuel: 'Petrol', transmission: 'manual' }, // not in the master → flatbed and flag
+  ]) assert.ok(!plan({ kind: 'car', ...v }).includes('UL'), `${v.make} ${v.model}: never an under-lift`);
+  assert.equal(plan({ kind: 'car', make: 'BMW', model: '3 Series', fuel: 'Petrol' })[0], '4W ZeroDegree', 'luxury → zero-degree');
+  assert.equal(plan({ kind: 'car', make: 'Hyundai', model: 'i20', fuel: 'Petrol', transmission: 'manual' }, { wheelsRoll: 'no' }).includes('UL'), false, 'a jammed wheel → no under-lift');
+  assert.equal(plan({ kind: 'car', make: 'Hyundai', model: 'i20', fuel: 'Petrol', transmission: 'manual' }, { stuck: true })[0], 'Hydra', 'ditch → Hydra first');
+  // Two-wheelers: 2W flatbed; heavy bikes a mini truck; EVs to their dealer.
+  assert.equal(plan({ kind: 'bike', make: 'Honda', model: 'Activa 6G', fuel: 'Petrol' })[0], '2W FBT');
+  assert.equal(plan({ kind: 'bike', make: 'Royal Enfield', model: 'Classic 350', fuel: 'Petrol' })[0], '2W FBT');
+  assert.equal(plan({ kind: 'bike', make: 'Royal Enfield', model: 'Super Meteor 650', fuel: 'Petrol' })[0], 'Mini Truck');
+  assert.equal(towPlan({ kind: 'bike', make: 'TVS', model: 'iQube', fuel: 'Electric' }).toEvDealer, 'TVS EV dealer');
+  // Three-wheelers never on an under-lift; small commercial on a mini truck.
+  assert.equal(plan({ kind: 'car', make: 'Bajaj', model: 'RE Compact', fuel: 'CNG' })[0], '3W FBT');
+  assert.ok(towPlan({ kind: 'car', make: 'Bajaj', model: 'RE Compact', fuel: 'CNG' }).notes.some((n) => /gas/i.test(n)), 'CNG → gas-leak check');
+  assert.equal(plan({ kind: 'car', make: 'Tata', model: 'Ace Gold', fuel: 'Diesel' })[0], 'Mini Truck');
+  // Dispatch uses the same master; no vehicle given → the old kind-only list.
+  assert.deepEqual(fleetTypesFor({ tow: false, kind: 'car' }), ['RSR']);
+  assert.ok(!fleetTypesFor({ tow: true, kind: 'car', vehicle: { make: 'Tata', model: 'Nexon EV', fuel: 'Electric' } }).includes('UL'));
+  assert.ok(fleetTypesFor({ tow: true, kind: 'car' }).includes('UL'));
+});
+
+test('dispatch + partner offer follow the vehicle master; the call records gearbox and wheels', async () => {
+  const { findCandidates } = await import('../src/services/dispatchEngine.js');
+  const ev = await db.one(`SELECT id, kind FROM vehicles WHERE model = 'Nexon EV' LIMIT 1`);
+  const fake = { id: 'TEST-EV', service: 'tow_bd', tow: true, vehicle_id: ev.id, incident: { lat: 28.42, lng: 77.04 }, intake: null };
+  const list = await findCandidates(db, fake, ev.kind, { ignoreOnline: true, ignoreTried: true, ignorePending: true, maxKm: 500, road: false });
+  assert.ok(list.length > 0, 'flatbed partners exist in the seed');
+  for (const x of list) assert.ok(x.vendor.caps.some((k) => ['4W FBT', '4W ZeroDegree'].includes(k)), `${x.vendor.id} has a flatbed`);
+
+  // The voice booking stores what the customer said about the gearbox / wheels; the partner hears the method.
+  await db.query(`UPDATE cases SET status = 'cancelled' WHERE vehicle_id = $1 AND status NOT IN ('completed','cancelled')`, [vehicleId]);
+  await db.query('UPDATE vehicles SET transmission = NULL, drivetrain = NULL WHERE id = $1', [vehicleId]);
+  const conv = 'test-conv-tow';
+  await voice.runTool('verify_policy', { caller_id: '9999999999', conversation_id: conv });
+  const lr = await voice.runTool('send_location_request', { caller_id: '9999999999', conversation_id: conv });
+  await journey.receiveLocation(lr.token, { lat: 28.42, lng: 77.04 });
+  await voice.runTool('confirm_location', { conversation_id: conv, correct: true });
+  const veh = await db.one('SELECT reg FROM vehicles WHERE id = $1', [vehicleId]);
+  const r = await voice.runTool('create_case', { caller_id: '9999999999', conversation_id: conv, vehicle_registration: veh.reg, service: 'TOWING', summary: 'Gear box jam', movable: 'no', safe: 'yes', transmission: 'automatic', drivetrain: 'unknown', wheels_roll: 'no' });
+  assert.equal(r.created, true, JSON.stringify(r));
+  const v = await db.one('SELECT transmission, drivetrain FROM vehicles WHERE id = $1', [vehicleId]);
+  assert.equal(v.transmission, 'automatic');
+  assert.equal(v.drivetrain, null, '"unknown" is never stored as a fact');
+  const c = await db.one('SELECT intake FROM cases WHERE id = $1', [r.case_id]);
+  assert.equal(c.intake.tow.wheels_roll, 'no');
+  await db.query(`UPDATE vehicles SET transmission = 'manual', drivetrain = '2wd' WHERE id = $1`, [vehicleId]);
 });

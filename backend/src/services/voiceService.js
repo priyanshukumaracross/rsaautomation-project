@@ -10,7 +10,7 @@
 import crypto from 'node:crypto';
 import { db } from '../db/index.js';
 import { config } from '../config.js';
-import { ISSUES, SERVICES, CAPS, fleetTypesFor, normalizeMobile, isIndianMobile, normPlate } from '@rsa/shared';
+import { ISSUES, SERVICES, CAPS, towPlan, towConditions, normalizeMobile, isIndianMobile, normPlate } from '@rsa/shared';
 import * as cases from './caseService.js';
 import * as journey from './journeyService.js';
 import { findCustomerByPhone, issueForService, callBot, botConfigured } from './botService.js';
@@ -71,6 +71,20 @@ const nameOf = (n) => (n ? String(n).trim().replace(/\s+(ji|जी)$/i, '') : nu
 /** Address string for read-back, without PIN code / state ("…Haryana, 122022" made callers think it was wrong). */
 const shortAddr = (a) => (a ? shortPlace({ line1: a }) || String(a) : a);
 const mask = (m) => (m ? `${m.slice(0, 2)}XXXXXX${m.slice(-2)}` : '-');
+
+/** Recording disclosure, said once on every bot call, right after the introduction. */
+export const RECORDING_LINE = {
+  hi: 'यह call quality और गुणवत्ता के लिए record की जा रही है।',
+  en: 'This call is being recorded for quality purposes.',
+  roman: 'Ye call quality aur gunvatta ke liye record ki ja rahi hai.', // partner calls (Roman Hinglish)
+};
+/** "<introduction>. <recording line> <rest>" — the introduction is the first sentence of every opening. */
+export const withRecordingLine = (text, lang = 'hi') => {
+  const line = RECORDING_LINE[lang] || RECORDING_LINE.hi;
+  const t = String(text || '');
+  const m = t.match(/^(.*?[।.?!])(\s+|$)/);
+  return m ? `${m[1]} ${line}${t.slice(m[0].length) ? ` ${t.slice(m[0].length)}` : ''}` : `${t} ${line}`.trim();
+};
 
 /* ------------------------------------------------------------------ *
  * Per-call state (in memory; the durable copy is the interactions row meta)
@@ -200,8 +214,8 @@ async function customerUpdate(caseId, purpose) {
   const org = c.vendor_row?.org || null;
   // A second call on the same case doesn't introduce itself all over again.
   const again = !!(await db.one(`SELECT 1 AS x FROM voice_rings WHERE case_id = $1 AND audience = 'customer' AND status = 'answered' AND purpose <> $2 LIMIT 1`, [caseId, purpose]));
-  const hi = again ? `${first ? `${first} जी, ` : ''}${persona} फिर से, Across Assist से।` : `${g.hi}${first ? ` ${first} जी` : ''}, मैं ${persona}, Across Assist से।`;
-  const en = again ? `${first ? `${first}, ` : ''}it's ${persona} again from Across Assist.` : `${g.en}${first ? ` ${first}` : ''}, this is ${persona} from Across Assist.`;
+  const hi = `${again ? `${first ? `${first} जी, ` : ''}${persona} फिर से, Across Assist से।` : `${g.hi}${first ? ` ${first} जी` : ''}, मैं ${persona}, Across Assist से।`} ${RECORDING_LINE.hi}`;
+  const en = `${again ? `${first ? `${first}, ` : ''}it's ${persona} again from Across Assist.` : `${g.en}${first ? ` ${first}` : ''}, this is ${persona} from Across Assist.`} ${RECORDING_LINE.en}`;
   const driver = nameOf(c.driver?.name);
   const plate = c.tow_vehicle?.plate ? plateEn(c.tow_vehicle.plate) : null;
   const vtype = fleetLabel(c.tow_vehicle?.vtype);
@@ -257,6 +271,7 @@ function caseFacts(c, { purpose = null } = {}) {
     `Customer's vehicle: ${[v.color, v.make, v.model].filter(Boolean).join(' ')}${v.reg ? `, registration ${plateEn(v.reg)}` : ''}`,
     c.incident ? `Pickup / breakdown location: ${shortPlace(c.incident) || 'pinned on the map'}` : null,
     drop ? `Drop location (towing to): ${digitsEn(drop)}` : null,
+    c.tow ? (() => { const p = towPlan(v, towConditions(c)); return `Tow method planned (vehicle master): ${p.fleet.filter((k) => k !== 'Hydra').map(fleetLabel).join(' or ')} — ${p.reason}${p.toEvDealer ? `; electric, so it goes to the ${p.toEvDealer} unless they chose another drop` : ''}`; })() : null,
     c.vendor_row ? `Partner company: ${c.vendor_row.org}` : 'Partner: not confirmed yet',
     c.driver?.name ? `Driver: ${nameOf(c.driver.name)} (the driver's phone number is in the app — never read it out)` : c.vendor_row ? 'Driver: not entered yet' : null,
     c.tow_vehicle?.vtype || c.tow_vehicle?.plate
@@ -287,6 +302,29 @@ function feedbackFact(c, purpose) {
   return purpose === 'closure_confirm' ? null : 'Feedback: not the topic of this call — do not ask for a rating.';
 }
 
+/** One short line for the offer: which carrier this job needs (Roman Hinglish). */
+function carrierLine(a) {
+  if (!a.tow) return null;
+  const p = towPlan({ ...a, type: a.vtype, kind: a.kind || (/2|bike|two/i.test(String(a.vtype)) ? 'bike' : 'car') }, towConditions(a));
+  const carrier = p.fleet.filter((k) => k !== 'Hydra');
+  return `Iske liye ${carrier.slice(0, 2).map(fleetLabel).join(' ya ')} chahiye${carrier.includes('UL') || p.cls === '2w' ? '' : ', under-lift nahi'}${p.fleet[0] === 'Hydra' ? ', aur pehle Hydra ya crane se nikalna hoga' : ''}.`;
+}
+
+/** The playbook's tow method for the partner: which carrier to bring, why, and how to load it. */
+function towLines(a) {
+  if (!a.tow) return ['Vehicle the partner should send: roadside repair (on-the-spot help, no towing)'];
+  const kind = a.kind || (/2|bike|two/i.test(String(a.vtype)) ? 'bike' : 'car');
+  const p = towPlan({ ...a, type: a.vtype, kind }, towConditions(a));
+  const carrier = p.fleet.filter((k) => k !== 'Hydra');
+  return [
+    `Vehicle the partner should send: ${carrier.map(fleetLabel).join(' or ')} — ${p.reason}${carrier.includes('UL') ? '' : '. Do NOT use an under-lift'}`,
+    p.fleet[0] === 'Hydra' ? 'Recovery: the vehicle is stuck (ditch / drain / mud / basement / overturned) — a Hydra or crane is needed first; extraction is usually paid and the customer must agree to the charge.' : null,
+    p.toEvDealer ? `Electric vehicle: take it to the ${p.toEvDealer} unless the customer chose another drop.` : null,
+    a.transmission || a.drivetrain ? `Gearbox / drive on file: ${[a.transmission, a.drivetrain === 'awd' ? '4x4 / AWD' : a.drivetrain === '2wd' ? '2WD' : null].filter(Boolean).join(', ')}` : null,
+    p.notes.length ? `Loading notes: ${p.notes.join(' ')}` : null,
+  ].filter(Boolean);
+}
+
 /* Everything the partner may ask about, in one place for the agent. The customer's number is NOT included —
  * like the app, it is shared after acceptance. */
 const placeOf = (loc) => [loc?.line1, loc?.landmark ? `near ${loc.landmark}` : null, loc?.line2, loc?.city].filter(Boolean).join(', ');
@@ -303,7 +341,7 @@ function offerBrief(a) {
     `Vehicle: ${[a.color, a.make, a.model, a.year ? `(${a.year})` : null].filter(Boolean).join(' ')} · ${a.vtype || ''}${a.fuel ? ` · ${a.fuel}` : ''} · registration ${a.reg}`,
     `Breakdown location: ${shortPlace(a.incident) || 'pinned on the map in the app'} · ${kmEn(a.distance_km) ? `${kmEn(a.distance_km)} from the partner` : 'distance not known'}`,
     a.tow && a.drop_loc ? `Drop (tow to): ${[a.drop_loc.label, a.drop_loc.line1].filter(Boolean).join(', ')}${kmEn(a.drop_km) ? ` · ${kmEn(a.drop_km)} after pickup` : ''}` : null,
-    `Vehicle the partner should send: ${fleetTypesFor({ tow: a.tow, kind: /2|bike|two/i.test(String(a.vtype)) ? 'bike' : 'car' }).map(fleetLabel).join(' or ')}`,
+    ...towLines(a),
     a.remarks ? `Remarks: ${String(a.remarks).slice(0, 400)}` : null,
     `Customer: ${a.first_name || 'customer'}${a.language ? ` · prefers ${a.language === 'hi' ? 'Hindi' : 'English'}` : ''} (mobile number is shown in the app after accepting)`,
     a.vendor_eta_min ? `Partner's ETA given on acceptance: ${a.vendor_eta_min} minutes (customer was told ${a.promised_eta_min ?? a.vendor_eta_min} minutes).` : null,
@@ -316,7 +354,7 @@ function offerBrief(a) {
 const VENDOR_CASE_SQL = (where) => `SELECT a.id, a.distance_km, a.drop_km, a.payout, a.accept_deadline, vd.id AS vendor_id, vd.mobile, vd.org,
             c.issue, c.service, c.tow, c.paid, c.incident, c.drop_loc, c.description, c.remarks, c.intake, c.safety,
             c.promised_eta_min, c.promised_by, c.vendor_eta_min, c.status AS case_status, c.updated_at, c.language, c.created_at, cu.first_name,
-            v.make, v.model, v.reg, v.type AS vtype, v.fuel, v.color, v.year
+            v.make, v.model, v.reg, v.type AS vtype, v.kind, v.fuel, v.color, v.year, v.transmission, v.drivetrain
        FROM assignments a JOIN vendors vd ON vd.id = a.vendor_id JOIN cases c ON c.id = a.case_id
        JOIN vehicles v ON v.id = c.vehicle_id JOIN customers cu ON cu.id = c.customer_id
       WHERE a.case_id = $1 AND a.vendor_id = $2 AND ${where} ORDER BY a.id DESC LIMIT 1`;
@@ -339,7 +377,7 @@ async function etaCheckVars(caseId, vendorId, { channel = 'web' } = {}) {
     call_purpose: 'eta_check', persona_name: persona, partner_name: a.org, case_id: caseId, assignment_id: String(a.id),
     service, vehicle: `${a.make} ${a.model}`, area: placeOf(a.incident), distance_km: String(a.distance_km ?? ''), accept_window_secs: '', channel,
     problem: brief.problem, case_details: brief.details, eta_info: etaInfo, learned_scenarios: await learnedFor('vendor'),
-    first_message: digitsEn(`Namaste, ${persona} bol rahi hoon Across Assist se — ${a.make} ${a.model} ke ${(SERVICES[ISSUES[a.issue]?.svc]?.short || 'roadside').toLowerCase()} case ke liye. Aapne ${a.vendor_eta_min ?? 'kuch'} minute bataye the, wo time ho gaya hai. Pahunch gaye kya?`),
+    first_message: digitsEn(`Namaste, ${persona} bol rahi hoon Across Assist se. ${RECORDING_LINE.roman} ${a.make} ${a.model} ke ${(SERVICES[ISSUES[a.issue]?.svc]?.short || 'roadside').toLowerCase()} case ke liye call kiya hai. Aapne ${a.vendor_eta_min ?? 'kuch'} minute bataye the, wo time ho gaya hai. Pahunch gaye kya?`),
     session_key: channel === 'web' ? signSession({ k: 'v', phone: normalizeMobile(a.mobile), vid: String(a.vendor_id), cs: caseId }) : '',
   };
 }
@@ -358,11 +396,12 @@ function offerFirstMessage(a) {
   const unsafe = a.intake?.emergency || a.safety;
   const drop = a.tow && a.drop_loc ? [a.drop_loc.label, a.drop_loc.line1].filter(Boolean)[0] : null;
   const parts = [
-    `Namaste, Across Assist se ${V().personaName} bol rahi hoon. Aapke liye ek naya ${kind} case hai.`,
+    `Namaste, Across Assist se ${V().personaName} bol rahi hoon. ${RECORDING_LINE.roman} Aapke liye ek naya ${kind} case hai.`,
     unsafe ? 'Customer safe jagah par nahi hain, ye priority case hai.' : null,
     veh ? `${veh}${problem ? ` — ${problem}` : ''}.` : problem ? `Problem: ${problem}.` : null,
     `Pickup ${shortPlace(a.incident) || 'map par pinned location'}${kmEn(a.distance_km) ? `, aapse ${kmEn(a.distance_km)}` : ''}.`,
     drop ? `Drop ${drop}${kmEn(a.drop_km) ? `, pickup se ${kmEn(a.drop_km)}` : ''}.` : null,
+    carrierLine(a),
     a.payout != null ? `Payout ${amountEn(a.payout)} rupees.` : null,
     'Kya aap ye case le sakte hain?',
   ].filter(Boolean);
@@ -424,7 +463,8 @@ function greetingIST() {
   return { en: 'Good evening', hi: 'नमस्ते' };
 }
 
-const vehLabel = (v) => `${v.makeModel}, number ending ${String(v.registration).replace(/\s/g, '').slice(-4)} (policy ${v.policy?.status || 'none'})`;
+const ASK_TOW = { transmission: 'manual or automatic', drivetrain: 'is it 4x4 / AWD', wheels_roll: 'do all the wheels roll' };
+const vehLabel = (v) => `${v.makeModel}, number ending ${String(v.registration).replace(/\s/g, '').slice(-4)} (policy ${v.policy?.status || 'none'}${v.fuel ? `, ${v.fuel}` : ''}${v.transmission ? `, ${v.transmission}` : ''}${v.drivetrain === 'awd' ? ', 4x4/AWD' : ''}${v.towing ? `; if it needs towing: ${v.towing.method}${v.towing.ask?.length ? ` — before booking a tow ask: ${v.towing.ask.map((k) => ASK_TOW[k] || k).join(', ')}` : ''}` : ''})`;
 
 /** Builds the initiation payload for a phone number (inbound, or our own callback / outbound call). */
 export async function initiationFor(phoneRaw, { purpose = 'inbound' } = {}) {
@@ -479,7 +519,7 @@ export async function initiationFor(phoneRaw, { purpose = 'inbound' } = {}) {
       : `${g.en}${vars.first_name ? ` ${vars.first_name}` : ''}, this is ${persona} from Across Assist. It looks like our call got cut — I have your details, so let's continue from where we were.`;
   }
   if (!first) first = lang === 'hi' ? `${g.hi}, मैं ${persona}, Across Assist रोडसाइड असिस्टेंस से। बताइए, मैं आपकी क्या मदद कर सकती हूँ?` : `${g.en}, this is ${persona} from Across Assist roadside assistance. How can I help you?`;
-  first = digitsEn(first);
+  first = digitsEn(withRecordingLine(first, lang));
   Object.assign(vars, { first_message: first, language: lang, channel: 'phone' });
   return { type: 'conversation_initiation_client_data', dynamic_variables: vars, conversation_config_override: { agent: { first_message: first, language: lang } } };
 }
@@ -649,9 +689,22 @@ const TOOLS = {
     if (!lr || lr.lat == null) return { created: false, error: 'location', say_hint: 'Location is not confirmed yet — get it via WhatsApp link or a landmark first.' };
     const code = SERVICE_CODES.includes(String(p.service).toUpperCase()) ? String(p.service).toUpperCase() : 'OTHER_MECHANICAL';
     const issue = p.movable === 'no' && code === 'BREAKDOWN' ? 'breakdown' : issueForService(code);
+    // Tow-method facts (playbook vehicle master): only what the customer actually said; "unknown" stays empty.
+    const pick = (x, ok) => (ok.includes(String(x || '').toLowerCase()) ? String(x).toLowerCase() : null);
+    const tow = {
+      transmission: pick(p.transmission, ['manual', 'automatic']), drivetrain: pick(String(p.drivetrain || '').replace('4x4', 'awd'), ['2wd', 'awd']),
+      wheels_roll: pick(p.wheels_roll, ['yes', 'no']), stuck: pick(p.stuck, ['ditch', 'drain', 'mud', 'basement', 'overturned', 'water']),
+    };
+    if (tow.transmission || tow.drivetrain) {
+      await db.query('UPDATE vehicles SET transmission = COALESCE(transmission, $2), drivetrain = COALESCE(drivetrain, $3) WHERE id = $1', [vehicle.id, tow.transmission, tow.drivetrain]);
+    }
     const qa = [
       p.safe ? { q: 'Safe place?', a: p.safe } : null,
       p.movable ? { q: 'Is the vehicle movable?', a: p.movable } : null,
+      tow.transmission ? { q: 'Gearbox?', a: tow.transmission } : null,
+      tow.drivetrain ? { q: '4x4 / AWD?', a: tow.drivetrain === 'awd' ? 'yes' : 'no' } : null,
+      tow.wheels_roll ? { q: 'Do all wheels roll?', a: tow.wheels_roll } : null,
+      tow.stuck ? { q: 'Stuck?', a: tow.stuck } : null,
       ...Object.entries(p.answers || {}).map(([q, a]) => ({ q: String(q).slice(0, 200), a: String(a).slice(0, 300) })),
     ].filter(Boolean);
     const key = `voice:${p.conversation_id || crypto.randomUUID()}`;
@@ -664,7 +717,7 @@ const TOOLS = {
           drop: { kind: 'workshop' }, description: String(p.summary || '').slice(0, 500) || undefined,
           remarks: ['Booked on the voice helpline (AI agent)', owner && owner.mobile !== callerMobile ? `Identity verified by OTP to the policy mobile ending ${owner.mobile.slice(-4)}; caller ${mask(callerMobile)}` : null, p.safe === 'no' ? 'NOT SAFE — priority' : null, ...qa.map((x) => `${x.q} ${x.a}`)].filter(Boolean).join(' · ').slice(0, 2000),
           extRef: key, whatsapp: isIndianMobile(callerMobile) ? callerMobile : mobile,
-          intake: { channel: 'voice', summary: String(p.summary || '').slice(0, 500), service: SERVICES[ISSUES[issue]?.svc]?.short || code, language: p.language === 'en' ? 'en' : 'hi', emergency: p.safe === 'no', answers: qa, location: { address: lr.address, lat: lr.lat, lng: lr.lng, source: 'voice_link' }, at: new Date().toISOString() },
+          intake: { channel: 'voice', summary: String(p.summary || '').slice(0, 500), service: SERVICES[ISSUES[issue]?.svc]?.short || code, language: p.language === 'en' ? 'en' : 'hi', emergency: p.safe === 'no', answers: qa, tow, location: { address: lr.address, lat: lr.lat, lng: lr.lng, source: 'voice_link' }, at: new Date().toISOString() },
         }, { source: 'voice', actor: 'bot:voice' });
         caseId = created.id;
       } catch (e) {

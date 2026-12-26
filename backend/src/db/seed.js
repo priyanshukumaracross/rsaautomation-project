@@ -200,6 +200,9 @@ export async function seed(db) {
       }
     }
 
+    // Transmission / drivetrain decide the tow method (playbook vehicle master).
+    await tx.query(`UPDATE vehicles SET transmission = 'manual', drivetrain = '2wd' WHERE id = $1`, [creta.id]);
+
     /* A few more customers with active plans, for CRM testing */
     const extra = [
       ['9876543210', 'Priya', 'Mehta', 'Maruti Suzuki', 'Swift', 'HR 26 BQ 7781', 'car', 'Petrol', 'Pearl Red', 28.4595, 77.0266],

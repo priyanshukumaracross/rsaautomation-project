@@ -10,7 +10,7 @@
  */
 import { db, json } from '../db/index.js';
 import { config } from '../config.js';
-import { ISSUES, PLAN_PRODUCT, EVENTS, normalizeMobile, normPlate } from '@rsa/shared';
+import { ISSUES, PLAN_PRODUCT, EVENTS, normalizeMobile, normPlate, towPlan } from '@rsa/shared';
 import { toCrm } from '../realtime/hub.js';
 import { log } from '../lib/logger.js';
 import { HttpError, badRequest, notFound } from '../lib/errors.js';
@@ -47,6 +47,10 @@ async function customerView(c) {
       makeModel: `${v.make} ${v.model}`.trim(),
       fuel: v.fuel || '',
       kind: v.kind,
+      transmission: v.transmission || '',
+      drivetrain: v.drivetrain || '',
+      // Playbook vehicle master: how it is towed if it comes to that, and what is still worth asking.
+      towing: (({ method, reason, ask, toEvDealer }) => ({ method, reason, ask, toEvDealer: toEvDealer || '' }))(towPlan(v)),
       policy: policyOf(v.current_plan_id ? byId.get(v.current_plan_id) : null),
     })),
   };

@@ -10,6 +10,10 @@ import { planAdminById } from './planService.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { kick } from './dispatchEngine.js';
 
+/** Transmission / drivetrain for the vehicles table (cars only; '' = not known). */
+const gearOf = (v) => (v.kind === 'bike' ? null : ({ manual: 'manual', automatic: 'automatic' })[String(v.transmission || '').toLowerCase()] || null);
+const driveOf = (v) => (v.kind === 'bike' ? null : ({ '2wd': '2wd', awd: 'awd', '4x4': 'awd' })[String(v.drivetrain || '').toLowerCase()] || null);
+
 const regKey = (r) => String(r || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const fmt = (d) => new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 
@@ -54,10 +58,13 @@ export async function createPolicy(input, user) {
       const other = await tx.one(`SELECT v.id FROM vehicles v WHERE upper(regexp_replace(v.reg, '[^A-Za-z0-9]', '', 'g')) = $1 AND v.customer_id <> $2 LIMIT 1`, [regKey(v.reg), cu.id]);
       if (other) throw conflict(`Vehicle ${v.reg} is registered to another customer.`);
       veh = await tx.one(
-        `INSERT INTO vehicles (customer_id, make, model, reg, type, kind, fuel, color, year, engine, chassis)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-        [cu.id, v.make, v.model, normPlate(v.reg) || v.reg.toUpperCase(), v.kind === 'bike' ? '2 Wheeler' : '4 Wheeler', v.kind, v.fuel || null, v.color || null, v.year || null, v.engine || null, v.chassis || null],
+        `INSERT INTO vehicles (customer_id, make, model, reg, type, kind, fuel, color, year, engine, chassis, transmission, drivetrain)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+        [cu.id, v.make, v.model, normPlate(v.reg) || v.reg.toUpperCase(), v.kind === 'bike' ? '2 Wheeler' : '4 Wheeler', v.kind, v.fuel || null, v.color || null, v.year || null, v.engine || null, v.chassis || null, gearOf(v), driveOf(v)],
       );
+    } else if (gearOf(v) || driveOf(v)) {
+      // Fill blanks only: the tow method depends on these (playbook vehicle master).
+      veh = await tx.one('UPDATE vehicles SET transmission = COALESCE(transmission, $2), drivetrain = COALESCE(drivetrain, $3) WHERE id = $1 RETURNING *', [veh.id, gearOf(v), driveOf(v)]);
     }
 
     /* no overlapping policies on one vehicle */

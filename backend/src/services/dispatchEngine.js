@@ -14,7 +14,7 @@
  */
 import { db } from '../db/index.js';
 import { config } from '../config.js';
-import { SERVICES, fleetTypesFor, haversineKm, roadKm, EVENTS, fmtWindow } from '@rsa/shared';
+import { SERVICES, fleetTypesFor, towConditions, haversineKm, roadKm, EVENTS, fmtWindow } from '@rsa/shared';
 import { roadDistances } from './routeService.js';
 import { Outbox, withOutbox } from './outbox.js';
 import { toVendor, isVendorConnected } from '../realtime/hub.js';
@@ -45,7 +45,10 @@ export async function findCandidates(exec, c, kind, opts = {}) {
       WHERE v.status = 'active' AND v.services ? $1`,
     [c.service, c.id],
   );
-  const fleet = fleetTypesFor({ tow: c.tow, kind });
+  // Playbook vehicle master: EV / AWD / automatic / luxury → flatbed, 3W → 3W flatbed or mini truck, heavy bikes →
+  // mini truck. A partner without a suitable carrier is not offered the job.
+  const vehicle = c.tow && c.vehicle_id ? await exec.one('SELECT make, model, fuel, type, kind, transmission, drivetrain FROM vehicles WHERE id = $1', [c.vehicle_id]) : null;
+  const fleet = fleetTypesFor({ tow: c.tow, kind, vehicle, cond: towConditions(c) });
   const maxKm = opts.maxKm ?? config.engine.maxRadiusKm;
   const list = rows
     .filter((v) => (opts.ignoreOnline || v.online) && (opts.ignoreTried || !v.tried) && (opts.ignorePending || v.pending === 0))

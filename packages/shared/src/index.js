@@ -2,6 +2,7 @@
  * @rsa/shared — domain model shared by the API, the Customer PWA, the Vendor PWA and the CRM.
  * Pure ESM, no dependencies, safe to import from Node and from the browser.
  */
+import { towPlan, towConditions } from './towing.js';
 
 /* ------------------------------------------------------------------ *
  * Case lifecycle
@@ -173,17 +174,30 @@ export const CAPS = [
   ['4W FBT', '4-wheeler flatbed'],
   ['4W ZeroDegree', '4-wheeler zero-degree flatbed'],
   ['Mini Truck', 'Mini truck'],
+  ['3W FBT', '3-wheeler flatbed'],
+  ['Hydra', 'Hydra / crane (extraction)'],
 ];
 
-/** Fleet types able to serve a case, best first. */
-export function fleetTypesFor({ tow, kind }) {
+/**
+ * Fleet types able to serve a case, best first. With the vehicle (make, model, fuel, transmission…) it follows the
+ * playbook's vehicle master (towing.js): EV / AWD / luxury / automatic → flatbed, 3W → 3W flatbed, heavy bikes → mini
+ * truck, ditch → Hydra first. Without it, the old kind-only lists.
+ */
+export function fleetTypesFor({ tow, kind, vehicle, cond }) {
   if (!tow) return ['RSR'];
+  if (vehicle && (vehicle.make || vehicle.model)) {
+    const fleet = towPlan({ kind, ...vehicle }, cond || {}).fleet;
+    // Extraction is a separate vehicle; the carrier is what the partner must have.
+    return fleet[0] === 'Hydra' && fleet.length > 1 ? fleet.slice(1) : fleet;
+  }
   return kind === 'bike' ? ['2W FBT', 'Mini Truck'] : ['4W FBT', '4W ZeroDegree', 'UL', 'Mini Truck'];
 }
 export function suggestVT(c, caps = []) {
-  const pref = fleetTypesFor({ tow: c.tow, kind: c.vehicle?.kind });
+  const v = c.vehicle || {};
+  const pref = fleetTypesFor({ tow: c.tow, kind: v.kind, vehicle: { make: v.make, model: v.model, fuel: v.fuel, type: v.type, transmission: v.transmission, drivetrain: v.drivetrain }, cond: towConditions(c) });
   return pref.find((x) => caps.includes(x)) || caps[0];
 }
+export { towPlan, towConditions, towLabel, vehicleClass, transmissionOf, drivetrainOf, isEV } from './towing.js';
 
 /* ------------------------------------------------------------------ *
  * Plan product (from the supplied policy certificate)

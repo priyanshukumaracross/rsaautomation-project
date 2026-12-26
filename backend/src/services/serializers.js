@@ -2,7 +2,7 @@
  * Per-audience views of a case. Never send raw rows to clients:
  * customers must not see vendor internals, vendors must not see customer data before accepting.
  */
-import { customerStage, CASE_STATUS, vcrfDone } from '@rsa/shared';
+import { customerStage, CASE_STATUS, vcrfDone, towPlan, towConditions, towLabel } from '@rsa/shared';
 import { config } from '../config.js';
 
 const MOVING = ['dispatched', 'enroute', 'reached', 'todrop', 'atdrop'];
@@ -41,7 +41,15 @@ export function vehicleView(v) {
   return {
     id: v.id, make: v.make, model: v.model, reg: v.reg, type: v.type, kind: v.kind,
     fuel: v.fuel, color: v.color, year: v.year, engine: v.engine, chassis: v.chassis,
+    transmission: v.transmission || null, drivetrain: v.drivetrain || null,
   };
+}
+
+/** The playbook's tow method for this case (vehicle master + what the customer said), for the partner and the CRM. */
+export function towingView(c) {
+  if (!c.tow || !c.vehicle_row) return null;
+  const p = towPlan(c.vehicle_row, towConditions(c));
+  return { fleet: p.fleet, method: p.method, reason: p.reason, notes: p.notes, toEvDealer: p.toEvDealer || null, ask: p.ask, labels: p.fleet.map(towLabel) };
 }
 
 function partnerView(c) {
@@ -158,6 +166,7 @@ export function toVendorCase(a, c) {
       full: accepted && !cancel,
     },
     vehicle: vehicleView(v),
+    towing: towingView(c),
     incident: loc(c.incident, true),
     drop: c.tow ? loc(c.drop_loc, false) : null,
     desc: c.description || '',
@@ -206,6 +215,7 @@ export function toCrmCase(c) {
     needsAttention: c.needs_attention,
     customer: { id: cu.id, name: `${cu.first_name || ''} ${cu.last_name || ''}`.trim(), mobile: cu.mobile, email: cu.email, city: cu.city },
     vehicle: vehicleView(c.vehicle_row),
+    towing: towingView(c),
     vendor: c.vendor_row,
     driver: c.driver,
     towVehicle: c.tow_vehicle,

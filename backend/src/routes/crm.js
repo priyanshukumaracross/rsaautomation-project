@@ -224,6 +224,7 @@ r.post('/policies', async (req, res) => {
       make: z.string().trim().min(1, 'Make is required').max(40), model: z.string().trim().min(1, 'Model is required').max(40),
       kind: z.enum(['car', 'bike']), fuel: z.string().trim().max(20).optional(), color: z.string().trim().max(30).optional(),
       year: z.string().trim().max(4).optional(), engine: z.string().trim().max(30).optional(), chassis: z.string().trim().max(30).optional(),
+      transmission: z.enum(['manual', 'automatic', '']).optional(), drivetrain: z.enum(['2wd', 'awd', '']).optional(),
     }),
     start: zDate, end: zDate,
     included: z.number().int().min(0).max(50),

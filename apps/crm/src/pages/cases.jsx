@@ -253,6 +253,8 @@ export function CaseDetail() {
             <div><dt>Vehicle</dt><dd>{c.vehicle?.make} {c.vehicle?.model}</dd></div><div><dt>Registration</dt><dd className="mono">{c.vehicle?.reg}</dd></div>
             <div><dt>Type</dt><dd>{c.vehicle?.type} · {c.vehicle?.fuel}</dd></div><div><dt>Coverage</dt><dd>{c.plan ? `Plan ${c.plan.certificateNo}` : c.paid ? `Pay-per-use · ${c.method || ''}` : '—'}</dd></div>
             {c.txn && <div className="full"><dt>Transaction</dt><dd className="mono">{c.txn}</dd></div>}
+            {c.vehicle?.kind === 'car' && <div><dt>Gearbox / drive</dt><dd>{[c.vehicle?.transmission || 'gearbox not known', c.vehicle?.drivetrain === 'awd' ? '4x4 / AWD' : c.vehicle?.drivetrain === '2wd' ? '2WD' : 'drive not known'].join(' · ')}</dd></div>}
+            {c.towing && <div className="full"><dt>Tow method (vehicle master)</dt><dd style={{ fontWeight: 400 }}><b>{c.towing.labels.join(' → ')}</b> — {c.towing.reason}{c.towing.ask?.length ? <span className="muted"> · still to confirm: {c.towing.ask.map((k) => ({ transmission: 'gearbox', drivetrain: '4x4 / AWD', wheels_roll: 'do all wheels roll' })[k] || k).join(', ')}</span> : null}</dd></div>}
           </dl></div>
           <div className="card p stack"><h2>Partner</h2>
             {pos && <div className="row between" style={{ background: 'var(--surface-2)', borderRadius: 10, padding: '8px 10px' }}><span className="sm"><b>Partner location</b><div className="xs muted">{pos.trip ? 'Trip GPS' : pos.depot ? 'Depot (no GPS from the app)' : 'Partner app GPS'}{pos.ll ? ` · ${pos.ll.lat.toFixed(5)}, ${pos.ll.lng.toFixed(5)}` : ''}</div></span><GpsBadge pos={pos} /></div>}

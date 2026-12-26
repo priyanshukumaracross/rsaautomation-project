@@ -83,7 +83,7 @@ export function NewPolicy() {
   const today = iso(new Date());
   const [f, setF] = useState({
     mobile: '', first: '', last: '', email: '', city: '', state: '', pin: '', address: '',
-    reg: '', make: '', model: '', kind: 'car', fuel: 'Petrol', color: '', year: '', engine: '', chassis: '',
+    reg: '', make: '', model: '', kind: 'car', fuel: 'Petrol', transmission: '', drivetrain: '', color: '', year: '', engine: '', chassis: '',
     start: today, end: plusYear(today), included: PLAN_PRODUCT.included, certificateNo: '', amount: '326', reference: '',
   });
   const [existing, setExisting] = useState(null); // lookup result
@@ -102,7 +102,7 @@ export function NewPolicy() {
     }).catch(() => setExisting(false));
   }, [f.mobile]);
 
-  const pickVehicle = (v) => setF((x) => ({ ...x, reg: v.reg, make: v.make, model: v.model, kind: v.kind, fuel: v.fuel || x.fuel, color: v.color || '', engine: v.engine || '', chassis: v.chassis || '' }));
+  const pickVehicle = (v) => setF((x) => ({ ...x, reg: v.reg, make: v.make, model: v.model, kind: v.kind, fuel: v.fuel || x.fuel, transmission: v.transmission || '', drivetrain: v.drivetrain || '', color: v.color || '', engine: v.engine || '', chassis: v.chassis || '' }));
 
   async function submit(e) {
     e.preventDefault();
@@ -111,7 +111,7 @@ export function NewPolicy() {
     try {
       const p = await api.post('/api/crm/policies', {
         customer: { mobile: f.mobile, first: f.first, last: f.last, email: f.email, city: f.city, state: f.state, pin: f.pin, address: f.address },
-        vehicle: { reg: f.reg, make: f.make, model: f.model, kind: f.kind, fuel: f.fuel, color: f.color, year: f.year, engine: f.engine, chassis: f.chassis },
+        vehicle: { reg: f.reg, make: f.make, model: f.model, kind: f.kind, fuel: f.fuel, transmission: f.transmission, drivetrain: f.drivetrain, color: f.color, year: f.year, engine: f.engine, chassis: f.chassis },
         start: f.start, end: f.end, included: Number(f.included),
         certificateNo: f.certificateNo || undefined,
         amountPaise: f.amount === '' ? undefined : Math.round(Number(f.amount) * 100),
@@ -159,6 +159,8 @@ export function NewPolicy() {
           {F({ label: 'Make *', k: 'make', required: true, placeholder: 'e.g. Hyundai' })}
           {F({ label: 'Model *', k: 'model', required: true, placeholder: 'e.g. Creta' })}
           <label className="f">Fuel<select className="select input" value={f.fuel} onChange={set('fuel')}>{['Petrol', 'Diesel', 'CNG', 'Electric', 'Hybrid'].map((x) => <option key={x}>{x}</option>)}</select></label>
+          {f.kind === 'car' && <label className="f">Gearbox *<select className="select input" value={f.transmission} onChange={set('transmission')} required><option value="">Choose…</option><option value="manual">Manual (clutch pedal)</option><option value="automatic">Automatic (AMT / AT / CVT / DCT)</option></select></label>}
+          {f.kind === 'car' && <label className="f">Drive *<select className="select input" value={f.drivetrain} onChange={set('drivetrain')} required><option value="">Choose…</option><option value="2wd">2WD</option><option value="awd">4x4 / AWD</option></select></label>}
           {F({ label: 'Colour', k: 'color' })}
           {F({ label: 'Engine number', k: 'engine', style: { fontFamily: 'var(--f-mono)' } })}
           {F({ label: 'Chassis number', k: 'chassis', style: { fontFamily: 'var(--f-mono)' } })}
