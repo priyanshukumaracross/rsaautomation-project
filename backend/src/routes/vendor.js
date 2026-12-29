@@ -82,9 +82,16 @@ r.post('/cases/:id/dispatch', async (req, res) => {
   const f = parse(z.object({ vtype: z.string(), plate: z.string(), name: z.string(), phone: z.string() }), req.body);
   res.json(await cases.dispatchCase(me(req), req.params.id, f));
 });
+/** Playbook technician finding form (mandatory before closure). */
+const zFinding = z.object({
+  issueId: z.string().trim().max(20).optional(), issueText: z.string().trim().max(300).optional(),
+  serviceDone: z.string().trim().max(40), parts: z.string().trim().max(300).optional(), customerPaid: z.string().trim().max(200).optional(),
+  equipmentRight: z.boolean(), equipmentNeeded: z.string().trim().max(200).optional(), photo: z.string().max(400_000).optional(),
+  customerConfirmed: z.enum(['otp', 'callback', 'in_person', 'no']).optional(),
+});
 r.post('/cases/:id/advance', async (req, res) => {
-  const { force } = parse(z.object({ force: z.boolean().optional() }), req.body);
-  res.json(await cases.advanceCase(me(req), req.params.id, { force: !!force }));
+  const { force, finding } = parse(z.object({ force: z.boolean().optional(), finding: zFinding.optional() }), req.body);
+  res.json(await cases.advanceCase(me(req), req.params.id, { force: !!force, finding: finding || null }));
 });
 r.post('/cases/:id/vcrf/:phase', async (req, res) => {
   res.json(await cases.submitVcrf(me(req), req.params.id, req.params.phase, req.body || {}));

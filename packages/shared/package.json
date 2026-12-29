@@ -11,7 +11,9 @@
     "./vite": "./src/vite.js",
     "./livemap": "./src/livemap.js",
     "./ringer": "./src/ringer.js",
-    "./map.css": "./src/map.css"
+    "./map.css": "./src/map.css",
+    "./playbook": "./src/playbook/index.js",
+    "./playbook/codes": "./src/playbook/codes.js"
   },
   "sideEffects": false
 }

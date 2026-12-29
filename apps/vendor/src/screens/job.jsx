@@ -23,6 +23,23 @@ function IntakeCard({ k }) {
   );
 }
 
+/** Playbook diagnosis: what the customer described, how sure it is, what to bring and the precautions. */
+export function PlaybookCard({ p }) {
+  return (
+    <div className="sec-card"><h3><Ic n="docCheck" c="xs" /> Diagnosis (Across Assist playbook)</h3>
+      {p.safety?.length > 0 && <div className="alarm-band" style={{ margin: '0 0 10px' }} role="alert"><Ic n="alert" /><span>{p.safety.join(' · ')}</span></div>}
+      <dl className="ro">
+        {p.outcome && <div className="full"><dt>Likely problem</dt><dd>{p.outcome}</dd></div>}
+        {p.confidence && <div className="full"><dt>How sure</dt><dd>{p.confidence}{/probable|unknown|assessment/i.test(p.confidence) ? ' — confirm on site' : ''}</dd></div>}
+        {p.service && <div className="full"><dt>Service</dt><dd>{p.service}{p.alternative ? ` (if that fails: ${p.alternative})` : ''}</dd></div>}
+        {p.equipment && <div className="full"><dt>Bring</dt><dd>{p.equipment}</dd></div>}
+        {p.precautions && <div className="full"><dt>Precautions</dt><dd>{p.precautions}</dd></div>}
+        {p.pays && <div className="full"><dt>Customer pays</dt><dd>{p.pays}</dd></div>}
+      </dl>
+    </div>
+  );
+}
+
 export function CustBlock({ c }) {
   const full = c.customer.full;
   const ini = c.customer.name.split(' ').map((x) => x[0]).join('').slice(0, 2);
@@ -145,6 +162,7 @@ function JobOffer({ c }) {
           {c.remarks && <div className="desc rem"><small>Customer remarks</small>{c.remarks}</div>}
           {c.towing && <div className="desc"><small>Tow vehicle to send</small><b>{c.towing.labels.filter((x) => !/hydra/i.test(x)).join(' or ')}</b>{c.towing.fleet.includes('UL') ? '' : ' — no under-lift'}. {c.towing.reason}.{c.towing.fleet[0] === 'Hydra' ? ' Recovery (Hydra / crane) needed first.' : ''}{c.towing.toEvDealer ? ` Electric: to the ${c.towing.toEvDealer} unless the customer chose another drop.` : ''}{c.towing.notes.length ? <div className="xs muted" style={{ marginTop: 4 }}>{c.towing.notes.join(' ')}</div> : null}</div>}
           {c.waUpdates && <div className="desc"><small>Chat updates</small>The customer gets your status updates (accepted, on the way, reached, completed) in their chat automatically.</div>}</div>
+        {c.playbook && <PlaybookCard p={c.playbook} />}
         {c.intake && <IntakeCard k={c.intake} />}
         <div className="sec-card"><h3><Ic n="user" c="xs" /> Customer</h3><CustBlock c={c} /></div>
         <div className="sec-card"><h3><Ic n="car" c="xs" /> Vehicle</h3><VehBlock c={c} /></div>
@@ -186,6 +204,7 @@ function JobDispatch({ c }) {
           <div className="row"><span className="svc-ic"><Ic n={svc.ic} /></span><div className="grow"><b className="h-s">{svc.t}</b><div className="sm muted">{c.distKm} km to incident{c.tow ? ` · ${c.dropKm} km to drop` : ''}</div></div></div>
           <div className="desc"><small>Incident description</small>{c.desc}</div>{c.remarks && <div className="desc rem"><small>Customer remarks</small>{c.remarks}</div>}
           {c.towing && <div className="desc"><small>Tow vehicle to send</small><b>{c.towing.labels.filter((x) => !/hydra/i.test(x)).join(' or ')}</b>{c.towing.fleet.includes('UL') ? '' : ' — no under-lift'}. {c.towing.reason}.{c.towing.fleet[0] === 'Hydra' ? ' Recovery (Hydra / crane) needed first.' : ''}{c.towing.toEvDealer ? ` Electric: to the ${c.towing.toEvDealer} unless the customer chose another drop.` : ''}{c.towing.notes.length ? <div className="xs muted" style={{ marginTop: 4 }}>{c.towing.notes.join(' ')}</div> : null}</div>}</div>
+        {c.playbook && <PlaybookCard p={c.playbook} />}
         {c.intake && <IntakeCard k={c.intake} />}
         <div className="sec-card"><h3><Ic n="tow" c="xs" /> Vehicle & driver details</h3>
           <p className="sm muted" style={{ margin: 0 }}>Shared with Across Assist and the customer when you dispatch.</p>
@@ -255,6 +274,7 @@ function JobTrip({ c }) {
         {arrived && <div className="note ok"><Ic n="pin" c="s" /><span>You've arrived. Swipe below to update the status.</span></div>}
         <div className="dest">{toDrop ? <LocBlock loc={c.drop} label="Heading to drop" cls="b" /> : <LocBlock loc={c.incident} label={c.status === 'reached' ? 'You are at' : 'Heading to incident'} cls="a" />}</div>
         <VcrfCards c={c} />
+        {c.playbook && c.status === 'reached' && <PlaybookCard p={c.playbook} />}
         <div className="sec-card" style={{ padding: '12px 14px' }}><CustBlock c={c} /></div>
         {c.assign && <div className="sec-card" style={{ padding: '12px 14px' }}><div className="row"><span className="avatar" style={st('width:44px;height:44px;font-size:14px;background:var(--orange-50);color:var(--orange-ink)')}>{c.assign.driver.ini}</span><div className="grow"><b className="h-s">{c.assign.driver.name}</b><div className="sm muted">{c.assign.vehicle.vtype} · <span className="mono">{c.assign.vehicle.plate}</span></div></div><a className="call-btn alt" href={`tel:+91${c.assign.driver.phone.replace(/\s/g, '')}`} aria-label="Call driver"><Ic n="phone" c="s" /></a></div></div>}
         <details className="sec-card"><summary className="row between" style={st('cursor:pointer;list-style:none')}><b className="h-s">Case details & timeline</b><Ic n="down" c="s" /></summary>

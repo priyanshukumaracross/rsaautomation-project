@@ -106,6 +106,7 @@ export async function tryAssign(caseId) {
   // Rank candidates outside the transaction (it calls the router), then re-validate under the lock.
   const c0 = await db.one('SELECT c.*, v.kind FROM cases c JOIN vehicles v ON v.id = c.vehicle_id WHERE c.id = $1', [caseId]);
   if (!c0 || c0.status !== 'searching') return { skipped: 'not_searching' };
+  if (c0.hold) return { skipped: 'on_hold' }; // playbook D1 / D9: technical desk or emergency hold first
   const ranked = await findCandidates(db, c0, c0.kind);
 
   return withOutbox(async (tx, ob) => {
@@ -243,7 +244,7 @@ export async function reopenCase(tx, c) {
 async function flagDelays() {
   const rows = await db.many(
     `SELECT id, customer_id FROM cases
-      WHERE status = 'searching' AND NOT delayed AND created_at < now() - make_interval(secs => $1) LIMIT 50`,
+      WHERE status = 'searching' AND hold IS NULL AND NOT delayed AND created_at < now() - make_interval(secs => $1) LIMIT 50`,
     [config.engine.delayNoticeMs / 1000],
   );
   for (const r of rows) {
@@ -284,7 +285,7 @@ export async function sweep() {
 
     const waiting = await db.many(
       `SELECT c.id FROM cases c
-        WHERE c.status = 'searching'
+        WHERE c.status = 'searching' AND c.hold IS NULL
           AND (c.last_search_at IS NULL OR c.last_search_at < now() - make_interval(secs => $1) OR $2)
           AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.case_id = c.id AND a.status IN ('offered','accepted','active'))
         ORDER BY c.created_at LIMIT 50`,
@@ -298,6 +299,8 @@ export async function sweep() {
     // Automation journey: promised-ETA breaches → reassignment → escalation (lazy import: module cycle).
     const { sweepJourney } = await import('./journeyService.js');
     await sweepJourney();
+    const { sweepNoResponse } = await import('./caseService.js');
+    await sweepNoResponse();
   } catch (e) {
     log.error('dispatch sweep failed', e);
   } finally {

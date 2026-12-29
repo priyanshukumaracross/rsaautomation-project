@@ -807,3 +807,16 @@ test('dispatch + partner offer follow the vehicle master; the call records gearb
   assert.equal(c.intake.tow.wheels_roll, 'no');
   await db.query(`UPDATE vehicles SET transmission = 'manual', drivetrain = '2wd' WHERE id = $1`, [vehicleId]);
 });
+
+test('bots get the vehicle class: a two-wheeler is never treated like a car with a stepney', async () => {
+  const bot = await import('../src/services/botService.js');
+  const cust = await bot.findCustomerByPhone('9999999999');
+  const bike = cust.vehicles.find((v) => /SR 125|Activa|Classic|Apache/.test(v.makeModel));
+  assert.ok(bike, 'seed has a two-wheeler for this customer');
+  assert.equal(bike.cls, '2w');
+  assert.ok(cust.vehicles.filter((v) => v !== bike).every((v) => v.cls !== '2w' || /SR 125|Activa|Classic|Apache/.test(v.makeModel)));
+  // The voice agent's vehicle line says so, so the prompt's two-wheeler tyre questions apply.
+  const init = await voice.initiationFor('9999999999');
+  const vars = init.conversation_initiation_client_data?.dynamic_variables || init.dynamic_variables || {};
+  assert.match(JSON.stringify(vars), /two-wheeler, no stepney/);
+});

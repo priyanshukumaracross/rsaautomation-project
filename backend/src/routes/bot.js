@@ -18,6 +18,7 @@ import * as cases from '../services/caseService.js';
 import { channelFor } from '../services/otpService.js';
 import { sendOtpWhatsApp } from '../services/whatsappService.js';
 import * as journey from '../services/journeyService.js';
+import * as probe from '../services/probeService.js';
 
 const r = Router();
 
@@ -61,6 +62,8 @@ r.post('/cases', async (req, res) => {
     // Stage 5: the bot confirms the case number AND the promised ETA in the same message.
     await journey.promiseEta(created.id).catch((e) => log.warn(`[bot] ETA promise for ${created.id} failed: ${e.message}`));
     if (input.intake?.emergency) await journey.flagSafety(created.id, { reason: 'Emergency mentioned while booking' }).catch(() => {});
+    const pr = input.intake?.probe;
+    if (!input.intake?.emergency && (pr?.priority === 'P0' || pr?.priority === 'P1')) await journey.flagSafety(created.id, { reason: `Playbook ${pr.safety.map((x) => x.id).join(', ') || pr.priority}: priority` }).catch(() => {});
     res.status(201).json(await bot.caseForBot(created.id));
   } catch (e) {
     // Two deliveries of the same request raced past the lookup above.
@@ -70,6 +73,17 @@ r.post('/cases', async (req, res) => {
     }
     throw e;
   }
+});
+
+/* ---------- Playbook probing (same engine as the voice agent and the CRM) ---------- */
+r.post('/diagnose', async (req, res) => {
+  const b = req.body || {};
+  let vehicleId = null;
+  if (b.customerId && b.registration) {
+    const v = await db.one(`SELECT id FROM vehicles WHERE customer_id = $1 AND upper(regexp_replace(reg, '[^A-Za-z0-9]', '', 'g')) = upper(regexp_replace($2, '[^A-Za-z0-9]', '', 'g'))`, [Number(b.customerId), String(b.registration)]);
+    vehicleId = v?.id || null;
+  }
+  res.json(await probe.nextStep({ vehicleId, vehicle: b.vehicle || null, answers: b.answers || [], complaint: b.complaint, text: b.text || '', location: !!b.location }));
 });
 
 r.get('/cases', async (req, res) => {

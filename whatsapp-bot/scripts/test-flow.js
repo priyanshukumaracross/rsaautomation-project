@@ -16,6 +16,7 @@ const customers = [
       { registration: 'DL8CAF9012', makeModel: 'Honda Activa', fuel: 'Petrol', policy: { number: 'P3', plan: 'RSA Basic', status: 'active', validTill: '2027-01-10' } },
     ],
   },
+  { id: 'C4', name: 'Ravi Singh', phone: '9000077777', vehicles: [{ registration: 'DL3SBX4321', makeModel: 'Honda Activa 6G', fuel: 'Petrol', policy: { number: 'P5', plan: 'RSA Basic', status: 'active', validTill: '2027-05-31' } }] },
   { id: 'C3', name: 'Amit Kumar', phone: '9988776655', vehicles: [{ registration: 'UP16EF3456', makeModel: 'Tata Nexon EV', fuel: 'Electric', policy: { number: 'P4', plan: 'RSA Gold', status: 'expired', validTill: '2026-06-30' } }] },
 ];
 const cases = [];
@@ -95,6 +96,24 @@ const last = (p) => out(p).at(-1).msg;
 const sess = (p) => getDb().sessions[p];
 const ok = (name) => process.stdout.write(`  ✔ ${name}\n`);
 
+// Playbook probing: tap the answer for each question the bot asks (defaults: safe, city road, manual, someone stays).
+const DEFAULTS = { 'U-01': 'U-01-A1', 'U-02': 'U-02-A2', 'U-05B': 'U-05B-A1', 'U-07': 'U-07-A1' };
+const pending = (p) => (sess(p).stage === 'await_probe' ? sess(p).pendingProbe?.id : null);
+const probeLog = (p) => sess(p).draft.probe?.answers || [];
+async function probe(p, answers = {}, { first = false } = {}) {
+  const asked = [];
+  for (let i = 0; i < 30 && pending(p); i++) {
+    const q = pending(p);
+    asked.push(q);
+    const m = last(p);
+    const a = answers[q] || DEFAULTS[q] || (first ? (m.buttons || m.rows)[0].id.split(':')[2] : null);
+    if (!a) throw new Error(`unexpected playbook question ${q}: ${m.text}`);
+    if (a.startsWith('say:')) await say(p, a.slice(4));
+    else await tap(p, `PB:${q}:${a}`);
+  }
+  return asked;
+}
+
 const RAHUL = '9876543210';
 const NEW = '9000012345';
 const AMIT = '9988776655';
@@ -107,18 +126,27 @@ assert.deepEqual(last(RAHUL).buttons.map((b) => b.id), ['LANG:en', 'LANG:hi']);
 await tap(RAHUL, 'LANG:en', 'English');
 assert.equal(sess(RAHUL).customerId, 'C1');
 assert.equal(sess(RAHUL).draft.categoryCode, 'FLAT_TYRE');
-assert.deepEqual([sess(RAHUL).draft.answers.tyre_position, sess(RAHUL).draft.answers.spare_available], ['front', 'no']);
 ok('language picked first; held message then understood; customer found in CRM by WhatsApp number');
-await tap(RAHUL, 'ANS:customer_safe:yes');
-await tap(RAHUL, 'ANS:vehicle_drivable:not_drivable');
+// Playbook universal opening: safety first (U-01), then where, gearbox (not on record), location, someone stays.
+assert.equal(pending(RAHUL), 'U-01');
+assert.match(last(RAHUL).text, /is everyone safe/);
+const opening = await probe(RAHUL);
+assert.deepEqual(opening, ['U-01', 'U-02', 'U-05B']);
 assert.equal(last(RAHUL).type, 'location_request');
 await say(RAHUL, { type: 'location', location: { lat: 28.495, lng: 77.0895, address: 'DLF Cyber Hub, Gurugram' } });
+// "tyre burst" → complaint C03 → router R-TY → the car tyre tree (TY-4).
+const tree = await probe(RAHUL, { 'TY-4-01': 'TY-4-01-A1', 'TY-4-02': 'TY-4-02-A1', 'TY-4-03': 'TY-4-03-A3', 'TY-4-05': 'TY-4-05-A2' });
+assert.deepEqual(tree, ['U-07', 'TY-4-01', 'TY-4-02', 'TY-4-03', 'TY-4-05']);
 assert.equal(sess(RAHUL).stage, 'await_confirm');
+assert.match(last(RAHUL).text, /Towing – method by vehicle rules/);
 await tap(RAHUL, 'CONFIRM_YES');
 assert.equal(cases.length, 1);
-assert.equal(cases[0].service.code, 'FLAT_TYRE');
+// Playbook O-TY-BURST-TOW: a burst car tyre with no usable stepney goes on a tow (the API replays the probe).
+assert.equal(cases[0].service.code, 'BREAKDOWN');
+assert.deepEqual(cases[0].probe.answers.map((x) => x.a).slice(-4), ['TY-4-01-A1', 'TY-4-02-A1', 'TY-4-03-A3', 'TY-4-05-A2']);
+assert.equal(cases[0].probe.complaint, 'C03');
 assert.equal(cases[0].customer.whatsapp, RAHUL);
-assert.ok(cases[0].location.lat && cases[0].answers.spare_available);
+assert.ok(cases[0].location.lat && cases[0].answers['TY-4-05']);
 assert.match(last(RAHUL).text, /CASE1/);
 await tap(RAHUL, 'CONFIRM_YES');
 assert.equal(cases.length, 1);
@@ -192,7 +220,7 @@ await say(RAHUL, 'kitna paisa lagega');
 assert.ok(said(RAHUL, /free of charge/));
 await say(RAHUL, 'my car battery is dead'); // own problem → registration, not Q&A
 assert.notEqual(sess(RAHUL).stage, 'idle');
-for (let i = 0; i < 6 && sess(RAHUL).stage === 'await_field'; i++) await tap(RAHUL, (last(RAHUL).buttons || last(RAHUL).rows)[0].id);
+await probe(RAHUL);
 assert.equal(sess(RAHUL).stage, 'await_location');
 await say(RAHUL, 'why do you need my location?');
 assert.ok(said(RAHUL, /reaches you precisely/));
@@ -214,10 +242,11 @@ assert.equal(sess(NEW).verified, true);
 assert.equal(last(NEW).type, 'list');
 await tap(NEW, 'VEH:HR26CD5678');
 await say(NEW, 'battery dead, car not starting at all');
-await tap(NEW, 'ANS:customer_safe:yes');
-await tap(NEW, 'ANS:vehicle_drivable:not_drivable');
-if (sess(NEW).stage === 'await_field') await tap(NEW, 'ANS:start_behaviour:no_start');
+await probe(NEW);
 await say(NEW, 'Sector 29, near Leisure Valley, Gurgaon');
+// NS tree: lights bright, engine turns slowly -> O-NS-BATW (weak battery -> jump start).
+await probe(NEW, { 'NS-01': 'NS-01-A1', 'NS-03': 'NS-03-A3' });
+assert.equal(sess(NEW).stage, 'await_confirm');
 await tap(NEW, 'CONFIRM_YES');
 assert.equal(cases[1].customer.id, 'C2');
 assert.equal(cases[1].customer.whatsapp, NEW);
@@ -262,11 +291,10 @@ ok('language chosen once and kept; "hindi me baat karo" / "speak in English" swi
 const { resetFlow } = await import('../src/bot/sessions.js');
 resetFlow(sess(RAHUL));
 await say(RAHUL, 'my car broke down on the highway');
-for (let i = 0; i < 6 && sess(RAHUL).stage === 'await_field'; i++) {
-  const q = last(RAHUL);
-  if (q.buttons || q.rows) await tap(RAHUL, (q.buttons || q.rows)[0].id);
-  else await say(RAHUL, 'Stopped suddenly');
-}
+assert.equal(pending(RAHUL), 'U-01');
+await tap(RAHUL, 'PB:U-01:U-01-A1');
+assert.ok(pending(RAHUL), 'a playbook question is pending');
+await say(RAHUL, 'Stopped suddenly');
 assert.notEqual(sess(RAHUL).stage, 'idle', 'answer "Stopped suddenly" must not cancel the request');
 assert.ok(!out(RAHUL).slice(-6).some((h) => /cancelled that/.test(h.msg.text || '')));
 const stageBefore = sess(RAHUL).stage;
@@ -285,37 +313,45 @@ ok('"Stopped suddenly" kept as an answer; cancel needs confirmation; "register k
 resetFlow(sess(RAHUL));
 const casesBefore = cases.length;
 await say(RAHUL, 'VEhicle is not moving');
-assert.equal(sess(RAHUL).draft.categoryCode, 'BREAKDOWN');
-for (let i = 0; i < 6 && sess(RAHUL).stage === 'await_field'; i++) {
-  const f = sess(RAHUL).pendingField;
-  await say(RAHUL, f === 'customer_safe' ? 'yes' : f === 'vehicle_drivable' ? 'No, stuck' : 'it stopped on the road');
-}
-assert.equal(sess(RAHUL).draft.answers.vehicle_drivable, 'not_drivable');
+assert.equal(pending(RAHUL), 'U-01');
+// Typed answers are matched to the playbook options.
+await say(RAHUL, 'yes everyone is fine');
+assert.equal(probeLog(RAHUL).at(-1).a, 'U-01-A1');
+await say(RAHUL, 'on a city road, on the side');
+assert.equal(probeLog(RAHUL).at(-1).a, 'U-02-A2');
+await say(RAHUL, 'manual');
 assert.equal(sess(RAHUL).stage, 'await_location');
 await say(RAHUL, { type: 'location', location: { lat: 28.45, lng: 77.07, address: 'Sector 44, Gurgaon' } });
+await say(RAHUL, 'yes I will stay with the car');
+// "not moving" is ambiguous (C06 vs C11) → the playbook asks U-09 in the customer's words.
+assert.equal(pending(RAHUL), 'U-09');
+await tap(RAHUL, 'PB:U-09:U-09-A11');
+await probe(RAHUL, {}, { first: true });
 assert.equal(sess(RAHUL).stage, 'await_confirm');
 await say(RAHUL, 'ok');
 assert.equal(cases.length, casesBefore + 1);
-assert.equal(cases.at(-1).service.code, 'BREAKDOWN');
-ok('"vehicle is not moving" → Breakdown; typed "No, stuck" accepted; "ok" confirms the request');
+assert.equal(cases.at(-1).probe.complaint, 'C11');
+ok('"vehicle is not moving" → typed playbook answers matched, U-09 asked for the ambiguous complaint; "ok" confirms');
 
 // 6d. Typed replies and objections handled like a human agent would
 resetFlow(sess(RAHUL));
 const lastTexts = (n) => out(RAHUL).slice(-n).map((h) => h.msg.text || '').join(' || ');
+const mark6d = out(RAHUL).length;
 await say(RAHUL, 'my car broke down');
-assert.equal(sess(RAHUL).pendingField, 'customer_safe');
+assert.equal(pending(RAHUL), 'U-01');
 await say(RAHUL, 'we are on the highway, please hurry');
-assert.match(lastTexts(3), /crash barrier/, 'highway → safety advice first');
-assert.equal(sess(RAHUL).pendingField, 'customer_safe', 'highway alone does not answer "are you safe?"');
-assert.doesNotMatch(last(RAHUL).text, /didn't quite get/, 'after the empathy line the question is re-asked plainly');
+assert.match(lastTexts(4), /crash barrier/, 'highway → playbook SAF-09 advice first');
+assert.equal(pending(RAHUL), 'U-01', 'highway alone does not answer "is everyone safe?"');
+assert.doesNotMatch(last(RAHUL).text, /couldn't quite follow/, 'after the empathy line the question is re-asked plainly');
 await say(RAHUL, 'yes we are safe on the side now');
-assert.equal(sess(RAHUL).draft.answers.customer_safe, 'yes');
-assert.match(last(RAHUL).text, /^((Thanks|Thank you|Thanks for confirming)\. )?Can the vehicle be driven/, 'typed answer: optional short thanks, next question in the same message');
+assert.equal(probeLog(RAHUL).at(-1).a, 'U-01-A1');
+assert.ok(probeLog(RAHUL).some((x) => x.q === 'U-02' && x.a === 'U-02-A3'), 'highway mentioned earlier answers U-02');
+assert.equal(pending(RAHUL), 'U-05B', 'U-02 not asked again');
+assert.equal(out(RAHUL).slice(mark6d).filter((h) => /crash barrier/.test(h.msg.text || '')).length, 1, 'SAF-09 said once');
 await say(RAHUL, 'who won the cricket match yesterday');
-assert.match(last(RAHUL).text, /^I'm sorry, I couldn't quite follow that\. Can the vehicle be driven/);
-await say(RAHUL, 'it cannot move at all');
-assert.equal(sess(RAHUL).draft.answers.vehicle_drivable, 'not_drivable');
-for (let i = 0; i < 4 && sess(RAHUL).stage === 'await_field'; i++) await say(RAHUL, 'it just stopped on the road');
+assert.match(last(RAHUL).text, /^I'm sorry, I couldn't quite follow that\./);
+assert.equal(pending(RAHUL), 'U-05B');
+await say(RAHUL, 'automatic');
 assert.equal(sess(RAHUL).stage, 'await_location');
 await say(RAHUL, 'sent'); // the location never arrived — "sent" must not become the address
 assert.equal(sess(RAHUL).draft.location, null);
@@ -340,16 +376,23 @@ assert.ok(handedOver(/Safety interrupt/));
 assert.ok(liveChat.at(-1).priority, 'safety hand-over is priority');
 fresh(); // accident, nobody hurt → relief line, flow continues
 await say(RAHUL, 'small accident near the toll, car damaged');
-for (let i = 0; i < 4 && sess(RAHUL).pendingField !== 'injuries' && sess(RAHUL).stage === 'await_field'; i++) await tap(RAHUL, (last(RAHUL).buttons || last(RAHUL).rows)[0].id);
-assert.equal(sess(RAHUL).pendingField, 'injuries');
-await tap(RAHUL, 'ANS:injuries:no_injury');
-assert.match(last(RAHUL).text, /Good to know everyone is safe/);
+assert.equal(pending(RAHUL), 'U-01', 'accident: safety question first');
+await tap(RAHUL, 'PB:U-01:U-01-A1');
 assert.equal(sess(RAHUL).mode, 'bot');
-fresh(); // step 3: not at a safe spot → hazard advice before the next question
+assert.ok(probeLog(RAHUL).length >= 1);
+fresh(); // U-02 highway → SAF-09 hazard lights + triangle before the next question
 await say(RAHUL, 'my car broke down');
-await tap(RAHUL, 'ANS:customer_safe:no');
-assert.match(last(RAHUL).text, /^Thank you for telling me\. For your safety, please switch on the hazard lights/);
-ok('script A3 safety interrupt (112 + priority hand-over); "no one hurt" relief; unsafe spot → hazard advice');
+await tap(RAHUL, 'PB:U-01:U-01-A1');
+await tap(RAHUL, 'PB:U-02:U-02-A3');
+assert.match(recent(), /Hazard lights/i);
+assert.match(recent(), /triangle/i);
+assert.match(recent(), /1033/);
+fresh(); // U-02 live lane → SAF-10, flood → SAF-13, alone at night → SAF-16
+await say(RAHUL, 'my car broke down');
+await tap(RAHUL, 'PB:U-01:U-01-A1');
+await tap(RAHUL, 'PB:U-02:U-02-A6');
+assert.match(recent(), /lit place|locked vehicle/i);
+ok('script A3 safety interrupt (112 + priority hand-over); accident asks U-01 first; SAF-09 / SAF-16 advice from U-02');
 
 fresh(); // Scenario 11: anger → L-A-S-T once, rising again → senior colleague
 await say(RAHUL, 'my car broke down');
@@ -391,10 +434,8 @@ assert.match(recent(), /stored for quality/);
 assert.equal(sess(RAHUL).mode, 'bot');
 fresh(); // Scenario 30: minimum-details path — only "can it move?" then the location
 await say(RAHUL, 'itne sawaal mat poochho, bas kisi ko bhejo');
-assert.match(recent(), /two things|दो बातें/);
-assert.equal(sess(RAHUL).pendingField, 'vehicle_drivable');
-await tap(RAHUL, 'ANS:vehicle_drivable:not_drivable');
-assert.equal(sess(RAHUL).stage, 'await_location', 'safety and category questions skipped');
+assert.match(recent(), /quick questions|छोटे सवाल/);
+assert.ok(pending(RAHUL), 'still the playbook questions that decide what is sent');
 fresh(); // Scenario 36: typing while driving
 await say(RAHUL, 'main abhi gaadi chala raha hoon, awaaz aa rahi hai');
 assert.match(recent(), /stop the vehicle at a safe spot/);
@@ -405,12 +446,73 @@ await say(RAHUL, 'insurance claim kaise karte hain?');
 assert.match(recent(), /insurance company/);
 fresh(); // two failed attempts at the same step → senior colleague
 await say(RAHUL, 'my car broke down');
+assert.equal(pending(RAHUL), 'U-01');
 await say(RAHUL, 'banana');
 assert.match(last(RAHUL).text, /couldn't quite follow/);
 await say(RAHUL, 'purple');
 assert.ok(handedOver(/twice/));
 fresh();
 ok('scenarios 27/30/36/31/39 + two misses: honest bot, minimum path, stop driving, no guarantees, redirect, hand-over');
+
+// 6b. Playbook tyre trees: a two-wheeler is never asked about a stepney and a puncture is fixed on the spot.
+{
+  const { tyreOutcome, vehicleClassOf } = await import('../src/data/catalogue.js');
+  const RAVI = '9000077777';
+  await say(RAVI, 'scooty ka pichla tyre puncture ho gaya');
+  await tap(RAVI, 'LANG:en', 'English');
+  assert.equal(sess(RAVI).vehicleCls, '2w');
+  assert.equal(sess(RAVI).draft.answers.tyre_condition, 'puncture');
+  const asked = await probe(RAVI, { 'U-02': 'U-02-A2' }, { first: true });
+  assert.equal(last(RAVI).type, 'location_request');
+  await say(RAVI, { type: 'location', location: { lat: 28.61, lng: 77.2, address: 'Connaught Place, New Delhi' } });
+  asked.push(...(await probe(RAVI, { 'TY-2-01': 'TY-2-01-A1', 'TY-2-02': 'TY-2-02-A1' })));
+  assert.ok(asked.includes('TY-2-01') && asked.includes('TY-2-02'), 'two-wheeler tyre tree TY-2');
+  assert.ok(!asked.includes('U-05B'), 'no manual/automatic question on a two-wheeler');
+  assert.ok(!out(RAVI).some((h) => /stepney|spare/i.test(h.msg.text || '')), 'never asks a two-wheeler about a stepney');
+  assert.equal(sess(RAVI).stage, 'await_confirm');
+  assert.match(last(RAVI).text, /puncture/i);
+  await tap(RAVI, 'CONFIRM_YES');
+  const c = cases.at(-1);
+  assert.equal(c.vehicle.registration, 'DL3SBX4321');
+  assert.equal(c.service.code, 'FLAT_TYRE');
+  assert.equal(c.probe.complaint, 'C03');
+  assert.ok(c.answers['TY-2-02']);
+
+  // "Phone guidance, then RSR check": stuck scooter → push-out guidance first; it did not help → the playbook's
+  // other service (winch) is sent.
+  await tap(RAVI, 'MENU_REGISTER');
+  await say(RAVI, 'scooty keechad me phas gayi hai');
+  const stuck = { 'U-09': 'U-09-A11', 'ST-01': 'ST-01-A1', 'ST-02': 'ST-02-A1', FIX: 'FIX-A2' };
+  const askedStuck = await probe(RAVI, stuck, { first: true });
+  if (last(RAVI).type === 'location_request') {
+    await say(RAVI, { type: 'location', location: { lat: 28.61, lng: 77.2, address: 'Connaught Place, New Delhi' } });
+    askedStuck.push(...(await probe(RAVI, stuck, { first: true })));
+  }
+  assert.ok(askedStuck.includes('FIX'), 'asked whether the guidance worked');
+  assert.ok(out(RAVI).some((h) => /push the vehicle out/.test(h.msg.text || '')), 'push-out guidance given first');
+  assert.equal(sess(RAVI).stage, 'await_confirm');
+  assert.match(last(RAVI).text, /Winching/i);
+  await tap(RAVI, 'CONFIRM_YES');
+  assert.equal(cases.at(-1).service.code, 'BREAKDOWN');
+  assert.ok(cases.at(-1).probe.answers.some((x) => x.q === 'FIX' && x.a === 'FIX-A2'));
+  ok('stuck scooter: push-out guidance, "did that help?", not solved → winch (phone guidance then the other service)');
+
+  // The outcome table itself (TY-2 / TY-3 / TY-4).
+  assert.equal(vehicleClassOf({ makeModel: 'TVS Jupiter' }), '2w');
+  assert.equal(vehicleClassOf({ makeModel: 'Bajaj RE Compact' }), '3w');
+  assert.equal(vehicleClassOf({ makeModel: 'Maruti Swift' }), '4w');
+  assert.equal(tyreOutcome('2w', { tyre_type: 'tube' }).tow, false);
+  assert.equal(tyreOutcome('2w', { tyre_type: 'not_sure', tyre_condition: 'puncture' }).tow, false);
+  assert.equal(tyreOutcome('2w', { tyre_type: 'tubeless', tyre_condition: 'cut_burst' }).tow, true);
+  assert.equal(tyreOutcome('2w', { tyre_type: 'tubeless', tyre_condition: 'rim_bent' }).wheelsRoll, false);
+  assert.equal(tyreOutcome('4w', { tyre_condition: 'puncture', spare_available: 'no', tyre_type: 'tubeless' }).tow, false);
+  assert.equal(tyreOutcome('4w', { tyre_condition: 'puncture', spare_available: 'no', tyre_type: 'tube' }).tow, true);
+  assert.equal(tyreOutcome('4w', { tyre_condition: 'cut_burst', spare_available: 'no_tools' }).tow, false);
+  assert.equal(tyreOutcome('4w', { tyre_condition: 'rim_bent', spare_available: 'no' }).tow, true);
+  assert.equal(tyreOutcome('3w', { spare_available: 'yes' }).en, 'Spare wheel change on the spot');
+  assert.equal(tyreOutcome('3w', { spare_available: 'no', tyre_condition: 'puncture', tyre_type: 'not_sure' }).tow, false);
+  ok('two-wheeler flat tyre: no stepney question, tubeless puncture repaired on the spot (playbook R-TY)');
+}
 
 // 7. Tata Tele webhook end to end (Meta-style envelope) + de-duplication
 const hook = (body) => fetch(`${apiBase}/webhooks/tatatele`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

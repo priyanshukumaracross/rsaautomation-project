@@ -9,7 +9,7 @@ import { config } from '../config.js';
 import { log } from '../lib/log.js';
 import { save } from '../lib/store.js';
 import { maskPhone, phone10, randomDigits } from '../lib/util.js';
-import { getCategory, questionsFor, answerLabel } from '../data/catalogue.js';
+import { getCategory, questionsFor, answerLabel, vehicleClassOf, tyreOutcome } from '../data/catalogue.js';
 import { crm } from '../integrations/crm.js';
 import { sendOtp } from '../integrations/sms.js';
 import * as wa from '../channels/whatsapp.js';
@@ -19,6 +19,8 @@ import { setStage, resetFlow, emptyDraft, recentHistory, transcriptOf } from './
 import { t, STATUS_LABEL, SERVICE_LABEL, LANGUAGES, chooseLanguageText, dayGreeting } from './i18n.js';
 import { createHandoff, forwardToAgent } from './handoff.js';
 import { askRating } from './caseEvents.js';
+import { probeOf, probeStep, sayNewSafety, askProbe, recordAnswer, matchTyped, raiseFromText, answersForCrm, trackEmotion, prefillFromText, inLang, BOT_CODE } from './probe.js';
+import { CLOSING_TIPS } from '@rsa/shared/playbook';
 
 /** How the customer is addressed (script A0): first name, with "जी" in Hindi. No Mr./Ms. is guessed. */
 function honorific(s) {
@@ -35,7 +37,7 @@ const menuButtons = (lang) => [
   { id: 'MENU_AGENT', title: t(lang, 'btnAgent') },
 ];
 
-const MID_FLOW = new Set(['await_registered_phone', 'await_otp', 'await_vehicle', 'await_problem', 'await_field', 'await_location', 'await_confirm', 'await_change']);
+const MID_FLOW = new Set(['await_registered_phone', 'await_otp', 'await_vehicle', 'await_problem', 'await_field', 'await_probe', 'await_location', 'await_confirm', 'await_change']);
 const inFlow = (s) => MID_FLOW.has(s.stage);
 
 // Rough geocoding for typed addresses (dealer ranking). Production: a geocoding API.
@@ -140,10 +142,20 @@ async function announceVehicle(s, v) {
 // "Stop asking, just send someone" (script scenario 30): only whether the vehicle moves, then the location.
 const MINIMAL_FIELDS = new Set(['vehicle_drivable']);
 
+/** Questions that apply to this vehicle (a scooter is never asked about a stepney) and to the answers so far. */
+const qsFor = (s, cat = getCategory(s.draft.categoryCode)) => questionsFor(cat, s.vehicleCls || null, s.draft.answers);
+/** Every question that could apply to this vehicle (for accepting answers given out of order). */
+const allQsFor = (s, cat = getCategory(s.draft.categoryCode)) => questionsFor(cat, s.vehicleCls || null);
+
+/** On-spot repair or tow, decided from the answers (playbook tyre trees). Null for other services. */
+function planFor(s) {
+  if (s.draft.categoryCode !== 'FLAT_TYRE') return null;
+  return tyreOutcome(s.vehicleCls || '4w', s.draft.answers);
+}
+
 function nextMissingQuestion(s) {
-  const cat = getCategory(s.draft.categoryCode);
   return (
-    questionsFor(cat).find((q) => q.required && (!s.draft.minimal || MINIMAL_FIELDS.has(q.field)) && !String(s.draft.answers[q.field] ?? '').trim()) || null
+    qsFor(s).find((q) => q.required && (!s.draft.minimal || MINIMAL_FIELDS.has(q.field)) && !String(s.draft.answers[q.field] ?? '').trim()) || null
   );
 }
 
@@ -176,20 +188,25 @@ async function askQuestion(s, q, prefix = '') {
   return opts.length <= 3 ? wa.sendButtons(s.phone, text, opts) : wa.sendList(s.phone, text, s.lang === 'hi' ? 'चुनें' : 'Choose', opts);
 }
 
-function confirmText(s, customer) {
+function confirmText(s, customer, step = null) {
   const v = customer.vehicles.find((x) => x.registration === s.vehicleReg);
-  const cat = getCategory(s.draft.categoryCode);
-  const answers = questionsFor(cat)
-    .filter((q) => s.draft.answers[q.field])
-    .map((q) => `• ${(q[s.lang] || q.en).replace(/\?$/, '')}: *${answerLabel(q, s.draft.answers[q.field], s.lang)}*`)
-    .join('\n');
+  const cat = getCategory(s.draft.categoryCode) || getCategory('OTHER_MECHANICAL');
+  const b = step?.booking;
+  const hi = s.lang === 'hi';
+  const lines = step
+    ? step.path.filter((x) => x.a && !x.auto && !/^SAF-/.test(x.q)).slice(-6).map((x) => `• ${x.qText.replace(/\?.*$/, '')}: *${x.aText}*`)
+    : [];
+  if (b) {
+    lines.push(`• ${hi ? 'मदद' : 'Help planned'}: *${b.srvName}*${b.hold ? (hi ? ' (पहले एक्सपर्ट कॉल करेंगे)' : ' (an expert calls you first)') : b.kind === 'scheduled' ? (hi ? ' (बाद का समय तय होगा)' : ' (for later — we confirm the time)') : ''}`);
+    if (b.pays && !/^nothing$/i.test(b.pays.trim())) lines.push(`• ${hi ? 'मौके पर भुगतान' : 'Paid on the spot'}: *${b.pays}*${hi ? ' — कन्फ़र्म करने का मतलब है आप सहमत हैं' : ' — confirming means you agree'}`);
+  }
   return tt(s, 'confirm', {
     vehicle: `${v.makeModel} (${v.registration})`,
-    category: cat[s.lang] || cat.en,
+    category: step?.complaint?.name || cat[s.lang] || cat.en,
     summary: s.draft.summary || '-',
     address: s.draft.location.address || `${s.draft.location.lat}, ${s.draft.location.lng}`,
-    answers,
-    priority: s.draft.emergency,
+    answers: lines.join('\n'),
+    priority: s.draft.emergency || step?.priority === 'P0',
   });
 }
 
@@ -218,8 +235,13 @@ async function advance(s) {
     save();
     await announceVehicle(s, vehicle);
   }
+  s.vehicleCls = vehicleClassOf(vehicle);
 
-  // 3. Plan must be active — otherwise a human takes over (no automatic case).
+  // Playbook U-01: safety comes before everything, coverage included — never hand over without the safety advice.
+  if (vehicle.policy.status !== 'active' && (s.draft.emergency || s.draft.answers.injuries === 'injured') && !s.draft.emergencyNoted) return safetyInterrupt(s, 'Safety interrupt: injury / fire / danger (plan not active)');
+
+  // 3. Plan must be active — otherwise a human takes over (no automatic case). Playbook O-COV-PAID: never refuse —
+  //    the colleague offers a paid service with the rate card.
   if (vehicle.policy.status !== 'active') {
     log(s.phone, 'rule', `Plan ${vehicle.policy.status} — automatic registration blocked`);
     await wa.sendText(
@@ -228,7 +250,7 @@ async function advance(s) {
         ? tt(s, 'policyExpired', { reg: vehicle.registration, till: vehicle.policy.validTill })
         : tt(s, 'policyInactive', { reg: vehicle.registration, status: vehicle.policy.status }),
     );
-    return createHandoff(s, `Plan ${vehicle.policy.status} for ${vehicle.registration} — customer needs assistance`, { notifyCustomer: false });
+    return createHandoff(s, `Plan ${vehicle.policy.status} for ${vehicle.registration} — playbook O-COV-PAID: offer a paid service (quote the rate card, record consent), then continue the probing`, { notifyCustomer: false });
   }
 
   // 4. Problem
@@ -245,51 +267,121 @@ async function advance(s) {
   // Script A3 — safety interrupt: injury, fire, smoke or danger → 112 advice and a senior colleague, at any step.
   if ((s.draft.emergency || s.draft.answers.injuries === 'injured') && !s.draft.emergencyNoted) return safetyInterrupt(s, 'Safety interrupt: injury / fire / danger');
 
-  // 5. Mandatory questions
-  const q = nextMissingQuestion(s);
-  if (q) return askQuestion(s, q);
+  // 5. Playbook probing (Across Assist RSA Playbook): safety → where → vehicle data if missing → location →
+  //    attended? → passengers / goods → the probing tree for this complaint and vehicle → outcome.
+  const step = probeStep(s, vehicle);
   s.pendingField = null;
+  await sayNewSafety(s, step);
+  if (step.handoff && !s.draft.probeHandoff) {
+    s.draft.probeHandoff = true;
+    if (s.draft.emotion) s.draft.emotion.handover_reason = step.handoff.reason;
+    save();
+    log(s.phone, 'rule', `Playbook hand-over: ${step.handoff.reason}`, step.handoff.to);
+    if (step.type !== 'outcome' || !step.booking.dispatch) {
+      await wa.sendText(s.phone, tt(s, 'probeHandoff'));
+      return createHandoff(s, `Playbook: ${step.handoff.reason} (${step.handoff.to})`, { notifyCustomer: false, priority: step.priority === 'P0' || step.priority === 'P1' });
+    }
+  }
+  if (step.type === 'error') {
+    log(s.phone, 'rule', `Playbook engine error: ${step.error}`);
+    return createHandoff(s, `Probing could not continue (${step.error})`, { notifyCustomer: true });
+  }
+  if (step.type === 'question' && step.id === 'U-06') {
+    setStage(s, 'await_location');
+    return wa.requestLocation(s.phone, withAck(s, tt(s, 'askLocation')));
+  }
+  if (step.type === 'question') return askProbe(s, step, s.ackNext ? withAck(s, '').trim() : '');
+  if (step.type === 'safety') {
+    // A safety rule that stops the flow: the instruction is out, a colleague takes over now.
+    log(s.phone, 'rule', `Safety hold ${step.id}: ${step.rule.trigger}`, step.rule.emergency);
+    s.draft.emergency = true;
+    s.draft.emergencyNoted = true;
+    save();
+    return createHandoff(s, `Playbook ${step.id} ${step.rule.trigger} — ${step.rule.supervisor}`, { notifyCustomer: true, priority: true });
+  }
 
-  // 6. Location
+  // 6. Outcome
+  const b = step.booking;
+  log(s.phone, 'rule', `Playbook outcome ${step.outcome.id}: ${step.outcome.name}`, `${b.srv} · ${b.dispatchClass} · ${step.outcome.confidence}`);
+  if (!b.dispatch && !b.hold && b.kind !== 'scheduled') return closeWithoutDispatch(s, step, customer, vehicle);
   if (!s.draft.location) {
     setStage(s, 'await_location');
     return wa.requestLocation(s.phone, withAck(s, tt(s, 'askLocation')));
   }
 
-  // 7. Confirm
+  // 7. Confirm (paid items stated before dispatch; the tap is the customer's consent)
   s.ackNext = false;
   setStage(s, 'await_confirm');
-  return wa.sendButtons(s.phone, confirmText(s, customer), [
+  return wa.sendButtons(s.phone, confirmText(s, customer, step), [
     { id: 'CONFIRM_YES', title: tt(s, 'btnConfirm') },
     { id: 'CONFIRM_CHANGE', title: tt(s, 'btnChange') },
     { id: 'CONFIRM_CANCEL', title: tt(s, 'btnCancel') },
   ]);
 }
 
+/** Playbook D0 outcomes: phone fix, workshop referral or an enquiry — nobody is sent; the CRM still gets the record. */
+async function closeWithoutDispatch(s, step, customer, vehicle) {
+  const o = step.outcome;
+  const b = step.booking;
+  const id = o.id;
+  crm.logInteraction({
+    extId: `chat:probe:${s.phone}:${s.draft.flowId}`, phone: s.phone, channel: s.channel === 'web' ? 'web' : 'whatsapp', direction: 'in', endedAt: new Date().toISOString(),
+    summary: `Playbook ${id} — ${o.name} (${b.srv}, no dispatch)`, intent: b.kind, sentiment: s.draft.emotion?.emotion || 'calm', transcript: transcriptOf(s).slice(-20000),
+    meta: { language: s.lang, probe: { complaint: step.complaint, path: step.path, outcome: o, booking: b, safety: step.safety.map((x) => x.id) }, emotion: s.draft.emotion || null },
+  }).catch((e) => log(s.phone, 'crm', 'interaction not logged', e.message));
+  const done = async (key, vars = {}) => {
+    s.draft = emptyDraft();
+    setStage(s, 'idle');
+    // Customer-facing version of the outcome note (e.g. "replace the fob battery soon"), never the agent note itself.
+    const tip = CLOSING_TIPS[id] ? (await inLang(s, [CLOSING_TIPS[id]]))[0] : '';
+    await wa.sendText(s.phone, [tt(s, key, vars), tip].filter(Boolean).join(' '));
+    return wa.sendButtons(s.phone, tt(s, 'anythingElse'), menuButtons(s.lang));
+  };
+  if (id === 'O-STATUS') { s.draft = emptyDraft(); setStage(s, 'idle'); return showTracking(s); }
+  if (id === 'O-COMPLAINT') { s.draft = emptyDraft(); return createHandoff(s, 'Complaint about a service (playbook O-COMPLAINT → escalation desk)'); }
+  if (id === 'O-ENQ-COV') return done('pbCoverage', { reg: vehicle.registration, status: vehicle.policy.status, till: vehicle.policy.validTill });
+  if (id.startsWith('O-CANCEL-')) {
+    const open = await crm.listOpenCases(s.customerId).catch(() => []);
+    const reason = { 'O-CANCEL-FIXED': 'Vehicle started / fixed itself', 'O-CANCEL-OWN': 'Arranged my own help', 'O-CANCEL-CHG': 'Charges not acceptable' }[id] || 'Other reason';
+    if (!open.length) return done('pbNothingToCancel');
+    await crm.updateCase(open[0].caseId, { cancel: { reason } }).catch((e) => log(s.phone, 'crm', 'cancel failed', e.message));
+    log(s.phone, 'crm', `Cancelled ${open[0].caseId}: ${reason}`);
+    return done(id === 'O-CANCEL-FIXED' ? 'pbCancelledFixed' : 'pbCancelled', { caseId: open[0].caseId });
+  }
+  if (b.kind === 'phone_fix') return done('pbPhoneFix');
+  if (b.kind === 'workshop_referral') return done('pbReferral');
+  if (id === 'O-ENQ-POLICE') return done('pbPolice');
+  return done('pbEnquiry');
+}
+
 /** Create the case in the CRM (idempotent per flow) and start dealer assignment. */
 async function registerCase(s) {
   const customer = await loadCustomer(s);
   const v = customer.vehicles.find((x) => x.registration === s.vehicleReg);
-  const cat = getCategory(s.draft.categoryCode);
-  // Server-side validation — independent of what the AI said.
-  const missing = nextMissingQuestion(s);
-  if (!s.verified || !v || v.policy.status !== 'active' || !cat || missing || !s.draft.location) {
+  const cat = getCategory(s.draft.categoryCode) || getCategory('OTHER_MECHANICAL');
+  // Server-side validation — independent of what the AI said. The playbook must have reached a bookable outcome.
+  const step = v ? probeStep(s, v) : null;
+  const bookable = step?.type === 'outcome' && (step.booking.dispatch || step.booking.hold || step.booking.kind === 'scheduled');
+  if (!s.verified || !v || v.policy.status !== 'active' || !bookable || !s.draft.location) {
     log(s.phone, 'rule', 'Validation blocked case creation — resuming flow');
     return advance(s);
   }
   await wa.sendText(s.phone, tt(s, 'creating'));
+  const b = step.booking;
+  const pr = probeOf(s);
+  const paid = b.pays && !/^nothing$/i.test(b.pays.trim());
   const payload = {
     channel: s.channel === 'web' ? 'Chat' : 'WhatsApp',
-    priority: Boolean(s.draft.emergency),
+    priority: Boolean(s.draft.emergency) || step.priority === 'P0' || step.priority === 'P1',
     customer: { id: customer.id, name: customer.name, phone: customer.phone, whatsapp: s.phone },
     vehicle: { registration: v.registration, makeModel: v.makeModel, fuel: v.fuel, policyNumber: v.policy.number, plan: v.policy.plan },
-    service: { code: cat.code, name: cat.en, type: cat.serviceType },
-    summary: s.draft.summary || cat.en,
-    answers: Object.fromEntries(
-      questionsFor(cat)
-        .filter((q) => s.draft.answers[q.field])
-        .map((q) => [q.field, { question: q.en, answer: answerLabel(q, s.draft.answers[q.field], 'en') }]),
-    ),
+    service: { code: BOT_CODE[b.issue] || 'OTHER_MECHANICAL', name: b.srvName, type: 'RSA' },
+    summary: s.draft.summary || step.outcome.name,
+    answers: answersForCrm(step),
+    // The API replays these through the same playbook engine and books what the outcome says.
+    probe: { answers: pr.answers, complaint: step.complaint?.id || null, raise: pr.raise },
+    ...(paid ? { consent: { items: b.pays } } : {}),
+    ...(s.draft.emotion ? { emotion: s.draft.emotion } : {}),
     location: s.draft.location,
     language: s.lang,
   };
@@ -301,7 +393,7 @@ async function registerCase(s) {
     await wa.sendText(s.phone, tt(s, 'caseFailed'));
     return createHandoff(s, `CRM case creation failed: ${err.message}`, { notifyCustomer: false });
   }
-  log(s.phone, 'crm', `CRM: case ${record.caseId} created`, `${cat.en} · ${v.registration} · ${payload.location.address || ''}`);
+  log(s.phone, 'crm', `CRM: case ${record.caseId} created`, `${step.outcome.id} → ${b.srvName} · ${v.registration} · ${payload.location.address || ''}`);
   s.lastCaseId = record.caseId;
   s.vehicleReg = null; // next request re-confirms the vehicle
   s.draft = emptyDraft();
@@ -312,7 +404,7 @@ async function registerCase(s) {
   // One timeline across channels: this chat becomes an interaction on the case.
   crm.logInteraction({
     extId: `chat:${payload.channel}:${s.phone}:${record.caseId}`, caseId: record.caseId, phone: s.phone, channel: s.channel === 'web' ? 'web' : 'whatsapp',
-    direction: 'in', endedAt: new Date().toISOString(), summary: `Registered ${cat.en} for ${v.registration}${payload.priority ? ' (emergency)' : ''}`,
+    direction: 'in', endedAt: new Date().toISOString(), summary: `Registered ${b.srvName} for ${v.registration} (playbook ${step.outcome.id})${payload.priority ? ' (priority)' : ''}`,
     sentiment: s.angerCount ? 'frustrated' : 'calm', intent: 'register_case', transcript: transcriptOf(s).slice(-20000),
     meta: { language: s.lang, botDetected: (s.draft.concerns || []).includes('robot') },
   }).catch((e) => log(s.phone, 'crm', 'interaction not logged', e.message));
@@ -344,9 +436,9 @@ function mergeUnderstanding(s, u) {
   }
   if (u.summary && (!d.summary || s.stage === 'await_problem' || s.stage === 'idle')) d.summary = u.summary;
   const cat = getCategory(d.categoryCode);
-  const valid = new Set(questionsFor(cat).map((q) => q.field));
+  const valid = new Set(allQsFor(s, cat).map((q) => q.field));
   for (const [field, value] of Object.entries(u.answers || {})) {
-    const q = questionsFor(cat).find((x) => x.field === field);
+    const q = allQsFor(s, cat).find((x) => x.field === field);
     if (!valid.has(field)) continue;
     // Option fields only take a known option id.
     if (q?.options && !q.options.some((o) => o.id === value)) continue;
@@ -433,6 +525,10 @@ export async function handleCustomer(s, inbound, msg) {
     await announceVehicle(s, v);
     return advance(s);
   }
+  if (id.startsWith('PB:')) {
+    const [, q, a] = id.split(':');
+    return onProbeAnswer(s, q, a, '');
+  }
   if (id.startsWith('ANS:')) {
     const [, field, value] = id.split(':');
     s.draft.answers[field] = value;
@@ -507,6 +603,16 @@ export async function handleCustomer(s, inbound, msg) {
     log(s.phone, 'crm', `Feedback for ${caseId}`, text.slice(0, 120));
     return wa.sendText(s.phone, tt(s, 'feedbackThanks'));
   }
+  // Playbook: "Something else" needs the customer's own words.
+  const pr = probeOf(s);
+  if (s.stage === 'await_probe' && pr.awaitFree) return onProbeAnswer(s, pr.awaitFree.q, pr.awaitFree.a, text);
+  // Safety the trees don't ask about (aggression / police, a medical emergency, self-harm) can come up at any time.
+  const raised = raiseFromText(s, text);
+  if (s.draft.categoryCode || ['idle', 'await_problem', 'await_probe'].includes(s.stage)) prefillFromText(s, text);
+  if (raised.includes('SELF_HARM')) {
+    await wa.sendText(s.phone, tt(s, 'selfHarm'));
+    return createHandoff(s, 'Customer mentioned self-harm — trained colleague and supervisor now', { notifyCustomer: false, priority: true });
+  }
   if (s.stage === 'await_registered_phone' && /\d{10}/.test(text.replace(/[\s-]/g, ''))) return onRegisteredPhone(s, text);
   if (s.stage === 'await_otp' && /^\D*\d{4,8}\D*$/.test(text)) return onOtp(s, text);
   // Typed "ok / yes / haan" on the summary = Confirm.
@@ -521,11 +627,24 @@ export async function handleCustomer(s, inbound, msg) {
   }
 
   // Gen AI understanding
-  const pendingQuestion = s.pendingField ? questionsFor(getCategory(s.draft.categoryCode)).find((q) => q.field === s.pendingField) : null;
+  const probeNow = s.stage === 'await_probe' ? await currentProbeStep(s) : null;
+  const pendingQuestion = probeNow?.type === 'question'
+    ? { probe: true, field: probeNow.id, en: probeNow.text, options: probeNow.options.map((o) => ({ id: o.id, en: o.text })) }
+    : s.pendingField ? allQsFor(s).find((q) => q.field === s.pendingField) : null;
   const u = await ai.understand({ text, stage: s.stage, pendingQuestion, currentCategory: s.draft.categoryCode, history: recentHistory(s), lang: s.lang });
   // The reply language is the customer's choice (s.lang); detection is only logged.
   // Safety net for typed option answers (and situations) the AI did not pick up.
-  if (pendingQuestion?.options && !u.answers[pendingQuestion.field]) {
+  const emo = trackEmotion(s, u, text);
+  if (u.complaintCode && !pr.complaint && ['idle', 'await_problem'].includes(s.stage)) pr.complaint = u.complaintCode;
+  // Playbook hand-over table: severe emotion (panic, crying, abuse, refusal) → a person now.
+  if (emo.intensity >= 3 && !s.draft.emotionHandoff) {
+    s.draft.emotionHandoff = true;
+    s.draft.emotion.handover_reason = 'Intensity 3 (crying, panic, abuse or refusal)';
+    save();
+    await wa.sendText(s.phone, tt(s, 'probeHandoff'));
+    return createHandoff(s, `Customer ${emo.emotion}, intensity 3 — live agent now`, { notifyCustomer: false, priority: true });
+  }
+  if (!pendingQuestion?.probe && pendingQuestion?.options && !u.answers[pendingQuestion.field]) {
     const m = matchOption(text.toLowerCase(), pendingQuestion);
     if (m) u.answers[pendingQuestion.field] = m;
   }
@@ -542,6 +661,14 @@ export async function handleCustomer(s, inbound, msg) {
   // Respond to the person first (highway, fear, urgency, anger), the way an agent would — once per situation.
   const noteSent = await empathize(s, u);
   if (noteSent === 'handoff') return;
+
+  // A typed answer to the pending playbook question.
+  if (probeNow?.type === 'question' && !['talk_to_agent', 'cancel', 'track_case', 'service_question', 'greeting'].includes(u.intent)) {
+    const pick = matchTyped(probeNow, text, u.probeAnswer);
+    if (pick) return onProbeAnswer(s, probeNow.id, pick, text);
+    if (!noteSent) return missedProbe(s, probeNow);
+    return askProbe(s, probeNow);
+  }
 
   switch (u.intent) {
     case 'talk_to_agent':
@@ -594,6 +721,7 @@ export async function handleCustomer(s, inbound, msg) {
         }
       }
       if (s.stage === 'await_change' || s.stage === 'await_confirm') setStage(s, 'await_problem');
+      if (['idle', 'await_problem'].includes(s.stage) && !s.draft.problemText) s.draft.problemText = text.slice(0, 300);
       const before = s.pendingField ? s.draft.answers[s.pendingField] : undefined;
       mergeUnderstanding(s, u);
       // Free-text question with nothing extracted → take the text itself as the answer.
@@ -621,6 +749,36 @@ export async function handleCustomer(s, inbound, msg) {
       return advance(s);
     }
   }
+}
+
+/** Current playbook step for this chat (needs the customer's vehicle). */
+async function currentProbeStep(s) {
+  const customer = await loadCustomer(s);
+  const v = customer?.vehicles.find((x) => x.registration === s.vehicleReg);
+  return v ? probeStep(s, v) : null;
+}
+
+async function onProbeAnswer(s, q, a, text) {
+  const step = await currentProbeStep(s);
+  if (!step || step.id !== q) return advance(s); // an old button: carry on from where the flow is
+  const r = recordAnswer(s, step, a, text);
+  if (r === 'need_text') return wa.sendText(s.phone, tt(s, 'probeFreeText'));
+  if (!r) return askProbe(s, step);
+  log(s.phone, 'rule', `Playbook ${q} → ${a}`, step.options.find((o) => o.id === a)?.text);
+  s.ackNext = !text ? false : true;
+  return advance(s);
+}
+
+/** Playbook: the bot fails to understand twice → a person takes over. */
+async function missedProbe(s, step) {
+  const pr = probeOf(s);
+  pr.misses = (pr.misses || 0) + 1;
+  save();
+  if (pr.misses >= 2) {
+    await wa.sendText(s.phone, tt(s, 'secondMiss'));
+    return createHandoff(s, `Could not understand the answer to playbook ${step.id} "${step.text}" twice`, { notifyCustomer: false });
+  }
+  return askProbe(s, step, tt(s, 'notUnderstood'));
 }
 
 /** "sent", "done", "ok"… are not addresses (geocoding them lands in a random town). */

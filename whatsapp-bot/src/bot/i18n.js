@@ -35,9 +35,9 @@ const strings = {
     chooseVehicleBtn: 'Choose vehicle',
     vehicleSelected: ({ model, reg, plan, till }) => `I can see a policy for vehicle number *${reg}*, a *${model}* (plan *${plan}*, valid till ${till}).`,
     policyInactive: ({ reg, status, name }) =>
-      `I'd like to be transparent with you${N(name)}: ${status === 'exhausted' ? `all plan services for *${reg}* have already been used` : status === 'upcoming' ? `the plan for *${reg}* has not started yet` : `I can't see an active assistance plan for *${reg}*`}, so I'm not able to register this request automatically.\nSo that you get the best assistance, I'm connecting you to my senior colleague, who will explain the options available.`,
+      `I'd like to be transparent with you${N(name)}: ${status === 'exhausted' ? `all plan services for *${reg}* have already been used` : status === 'upcoming' ? `the plan for *${reg}* has not started yet` : `I can't see an active assistance plan for *${reg}*`}, so it isn't covered by a plan right now. You can still get help as a paid service.\nI'm connecting you to my senior colleague, who will share the charges before anything is arranged.`,
     policyExpired: ({ reg, till, name }) =>
-      `I'd like to be transparent with you${N(name)}: the plan for *${reg}* expired on ${till}, so I'm not able to register this request automatically.\nSo that you get the best assistance, I'm connecting you to my senior colleague, who will explain the options available.`,
+      `I'd like to be transparent with you${N(name)}: the plan for *${reg}* expired on ${till}, so this isn't covered by the plan. You can still get help as a paid service.\nI'm connecting you to my senior colleague, who will share the charges before anything is arranged.`,
     askProblem: ({ name }) => `Thank you${N(name)}. Please let me know how I may assist you today. What has happened with the vehicle?`,
     understood: ({ name, category }) =>
       `Okay${N(name)}, I'll arrange *${category}* for you.\nA few quick questions so the partner comes prepared — it takes about a minute.`,
@@ -151,9 +151,22 @@ const strings = {
     robot: ({ name }) =>
       `Yes${N(name)}, I'm *${B.botName}*, ${B.name}'s virtual assistant. I can arrange your roadside help right now, and if you'd prefer to speak with a person at any point, just say so and I'll connect you straight away.`,
     recording: 'This chat is stored for quality and service purposes, and your details are used only to arrange and track your assistance.',
-    minimalPath: ({ name }) => `Of course${N(name)}. I need only two things, and then I'll send help right away.`,
+    minimalPath: ({ name }) => `Of course${N(name)}. Only the quick questions that decide what we send — tap the answers, then I'll send help right away.`,
     driving: ({ name }) => `${name ? `${name}, f` : 'F'}or your safety, please first stop the vehicle at a safe spot on the side of the road and switch on the hazard lights. Please message me once you've stopped; I'll be right here.`,
     unsupportedLanguage: `I'm sorry, I can assist in English or Hindi. I'm connecting you to my colleague, who will help you further.\nमाफ़ कीजिए, मैं English या हिंदी में सहायता कर सकती हूँ। मैं आपको अपने साथी से जोड़ रही हूँ।`,
+    // Playbook probing (Across Assist RSA Playbook)
+    probeFreeText: 'Please tell me in a few words what you see — an expert will look at it before we send anyone.',
+    probeHandoff: "I'm connecting you to my colleague now. They have everything you've told me, so you won't need to repeat anything.",
+    selfHarm: "I'm really sorry you're feeling this way. You're not alone — I'm connecting you to a trained colleague right now. You can also call the Tele-MANAS helpline on *14416* (free, 24×7).",
+    // Playbook outcome names and notes are agent-facing: they go to the CRM log, never to the customer.
+    pbPhoneFix: () => "Glad it's working now. No technician is needed. If it happens again, just message me and I'll help straight away.",
+    pbReferral: () => "From what you've told me, it's safe to drive gently to the nearest workshop — no tow or technician is needed. If anything gets worse on the way, stop safely and message me.",
+    pbCoverage: ({ reg, status, till }) => `Your plan for *${reg}* is *${status}*${till && till !== '-' ? ` (valid till ${till})` : ''}. It covers roadside help such as battery jump start, flat tyre, fuel delivery, key help and towing.`,
+    pbNothingToCancel: "I don't see an open request to cancel.",
+    pbCancelled: ({ caseId }) => `Done — request *${caseId}* is cancelled and the partner has been informed.`,
+    pbCancelledFixed: ({ caseId }) => `Good to hear it started. Request *${caseId}* is cancelled. If a warning light is still on, please get it checked at your dealer soon.`,
+    pbPolice: 'A vehicle held by the police, impounded or stolen has to be released by the police first. Once it is released, message me and I will arrange help right away.',
+    pbEnquiry: ({ outcome }) => `For this (${outcome}) roadside help isn't needed — please contact your dealer or insurer's customer care. Is the vehicle facing any problem right now?`,
     secondMiss: "I'm sorry I couldn't follow that. So that you get the best assistance, I'm connecting you to my senior colleague. I've shared everything you've told me, so you won't need to repeat it.",
     langChange: 'Change language',
     ratingWords: ['', 'Poor', 'Fair', 'Good', 'Very good', 'Excellent'],
@@ -176,9 +189,9 @@ const strings = {
     chooseVehicleBtn: 'गाड़ी चुनें',
     vehicleSelected: ({ model, reg, plan, till }) => `मुझे गाड़ी नंबर *${reg}*, *${model}* के लिए policy दिख रही है (plan *${plan}*, ${till} तक मान्य)।`,
     policyInactive: ({ reg, status, name }) =>
-      `मैं आपको स्पष्ट रूप से बताना चाहूँगी${N(name, ' ')}: ${status === 'exhausted' ? `*${reg}* के plan की सभी सेवाएँ इस्तेमाल हो चुकी हैं` : status === 'upcoming' ? `*${reg}* का plan अभी शुरू नहीं हुआ है` : `*${reg}* पर कोई सक्रिय plan नहीं दिख रहा`}, इसलिए मैं यह request अपने-आप दर्ज नहीं कर सकती।\nआपको सबसे अच्छी सहायता मिले, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो आपको उपलब्ध विकल्प बताएँगे।`,
+      `मैं आपको स्पष्ट रूप से बताना चाहूँगी${N(name, ' ')}: ${status === 'exhausted' ? `*${reg}* के plan की सभी सेवाएँ इस्तेमाल हो चुकी हैं` : status === 'upcoming' ? `*${reg}* का plan अभी शुरू नहीं हुआ है` : `*${reg}* पर कोई सक्रिय plan नहीं दिख रहा`}, इसलिए यह अभी plan में कवर नहीं है। आप फिर भी paid सेवा के रूप में मदद ले सकते हैं।\nमैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो कुछ भी भेजने से पहले आपको charges बताएँगे।`,
     policyExpired: ({ reg, till, name }) =>
-      `मैं आपको स्पष्ट रूप से बताना चाहूँगी${N(name, ' ')}: *${reg}* का plan ${till} को समाप्त हो गया है, इसलिए मैं यह request अपने-आप दर्ज नहीं कर सकती।\nआपको सबसे अच्छी सहायता मिले, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो आपको उपलब्ध विकल्प बताएँगे।`,
+      `मैं आपको स्पष्ट रूप से बताना चाहूँगी${N(name, ' ')}: *${reg}* का plan ${till} को समाप्त हो गया है, इसलिए यह अभी plan में कवर नहीं है। आप फिर भी paid सेवा के रूप में मदद ले सकते हैं।\nमैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ, जो कुछ भी भेजने से पहले आपको charges बताएँगे।`,
     askProblem: ({ name }) => `धन्यवाद${N(name, ' ')}। कृपया बताइए, मैं आज आपकी किस प्रकार सहायता कर सकती हूँ? गाड़ी के साथ क्या हुआ है?`,
     understood: ({ name, category }) =>
       `ठीक है${N(name, ' ')}, मैं आपके लिए *${category}* की व्यवस्था करती हूँ।\nकुछ छोटे सवाल, ताकि पार्टनर पूरी तैयारी के साथ आएँ — बस एक मिनट लगेगा।`,
@@ -288,9 +301,21 @@ const strings = {
     robot: ({ name }) =>
       `जी हाँ${N(name, ' ')}, मैं *${B.botName}* हूँ, ${B.name} की वर्चुअल असिस्टेंट। मैं अभी आपकी रोडसाइड सहायता की व्यवस्था कर सकती हूँ, और अगर आप कभी भी किसी व्यक्ति से बात करना चाहें, तो बस बताइए, मैं तुरंत जोड़ दूँगी।`,
     recording: 'यह चैट गुणवत्ता और सेवा के लिए सुरक्षित रखी जाती है, और आपकी जानकारी केवल आपकी सहायता की व्यवस्था और ट्रैकिंग के लिए इस्तेमाल होती है।',
-    minimalPath: ({ name }) => `बिल्कुल${N(name, ' ')}। मुझे सिर्फ़ दो बातें चाहिए, फिर मैं तुरंत मदद भेजती हूँ।`,
+    minimalPath: ({ name }) => `बिल्कुल${N(name, ' ')}। सिर्फ़ वही छोटे सवाल जिनसे तय होता है कि क्या भेजना है — जवाब टैप कीजिए, फिर मैं तुरंत मदद भेजती हूँ।`,
     driving: ({ name }) => `${name ? `${name}, ` : ''}आपकी सुरक्षा के लिए, कृपया पहले गाड़ी को किसी सुरक्षित जगह किनारे रोक लीजिए और hazard lights ऑन कर दीजिए। रुकने के बाद मुझे मैसेज कीजिए, मैं यहीं हूँ।`,
     unsupportedLanguage: `I'm sorry, I can assist in English or Hindi. I'm connecting you to my colleague, who will help you further.\nमाफ़ कीजिए, मैं English या हिंदी में सहायता कर सकती हूँ। मैं आपको अपने साथी से जोड़ रही हूँ।`,
+    // Playbook probing
+    probeFreeText: 'कृपया कुछ शब्दों में बताइए कि आपको क्या दिख रहा है — किसी को भेजने से पहले एक एक्सपर्ट इसे देखेंगे।',
+    probeHandoff: 'मैं आपको अभी अपनी साथी से जोड़ रही हूँ। उन्हें आपकी बताई सारी जानकारी मिल गई है, आपको कुछ दोहराना नहीं पड़ेगा।',
+    selfHarm: 'मुझे बहुत अफ़सोस है कि आप ऐसा महसूस कर रहे हैं। आप अकेले नहीं हैं — मैं आपको अभी एक प्रशिक्षित साथी से जोड़ रही हूँ। आप Tele-MANAS हेल्पलाइन *14416* (मुफ़्त, 24×7) पर भी कॉल कर सकते हैं।',
+    pbPhoneFix: () => 'अच्छा है कि अब यह ठीक चल रही है। किसी technician की ज़रूरत नहीं है। दोबारा हो तो मुझे मैसेज कीजिए, मैं तुरंत मदद करूँगी।',
+    pbReferral: () => `आपने जो बताया, उसके हिसाब से गाड़ी धीरे-धीरे पास के workshop तक ले जाना safe है — tow या technician की ज़रूरत नहीं।रास्ते में कुछ बिगड़े तो safe जगह रुकिए और मुझे मैसेज कीजिए।`,
+    pbCoverage: ({ reg, status, till }) => `*${reg}* का आपका प्लान *${status}* है${till && till !== '-' ? ` (${till} तक)` : ''}। इसमें battery jump start, flat tyre, fuel delivery, चाबी सहायता और towing जैसी रोडसाइड मदद शामिल है।`,
+    pbNothingToCancel: 'मुझे cancel करने के लिए कोई खुली request नहीं दिख रही।',
+    pbCancelled: ({ caseId }) => `हो गया — request *${caseId}* cancel कर दी गई है और पार्टनर को बता दिया गया है।`,
+    pbCancelledFixed: ({ caseId }) => `अच्छा हुआ कि गाड़ी स्टार्ट हो गई। Request *${caseId}* cancel कर दी है। अगर कोई warning light अभी भी जल रही हो, तो जल्द dealer से check करवा लीजिए।`,
+    pbPolice: 'पुलिस के पास रुकी, impound या चोरी हुई गाड़ी पहले पुलिस से release होनी चाहिए। Release होते ही मुझे मैसेज कीजिए, मैं तुरंत मदद भेजूँगी।',
+    pbEnquiry: ({ outcome }) => `इसके लिए (${outcome}) रोडसाइड मदद की ज़रूरत नहीं — कृपया अपने dealer या insurer की customer care से संपर्क करें। क्या अभी गाड़ी में कोई दिक्कत है?`,
     secondMiss: 'माफ़ कीजिए, मैं ठीक से समझ नहीं पाई। आपको सबसे अच्छी सहायता मिले, इसलिए मैं आपको अपने वरिष्ठ साथी से जोड़ रही हूँ। मैंने आपकी बताई सारी जानकारी साझा कर दी है, आपको कुछ दोहराना नहीं पड़ेगा।',
     langChange: 'भाषा बदलें',
     ratingWords: ['', 'खराब', 'ठीक-ठाक', 'अच्छा', 'बहुत अच्छा', 'शानदार'],

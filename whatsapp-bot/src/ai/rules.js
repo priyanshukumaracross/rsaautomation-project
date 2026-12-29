@@ -38,6 +38,16 @@ const OPTION_SYNONYMS = {
     yes: ['have a spare', 'have spare', 'spare is there', 'stepney hai', 'stepney available', 'spare hai', 'स्टेपनी है'],
     no: ['no spare', "don't have", 'dont have', 'stepney nahi', 'spare nahi', 'nahi hai', 'not available', 'स्टेपनी नहीं'],
   },
+  tyre_type: {
+    tubeless: ['tubeless', 'tube less', 'alloy', 'ट्यूबलेस'],
+    tube: ['tube type', 'tube-type', 'tube wala', 'tube vala', 'tube hai', 'spoke', 'ट्यूब वाला'],
+    not_sure: ['not sure', "don't know", 'dont know', 'pata nahi', 'pta nahi', 'पता नहीं', 'maloom nahi'],
+  },
+  tyre_condition: {
+    puncture: ['puncture', 'panchar', 'pancher', 'nail', 'keel', 'kaanta', 'hawa', 'flat', 'slow leak', 'पंचर', 'हवा', 'कील'],
+    cut_burst: ['burst', 'cut', 'torn', 'sidewall', 'side wall', 'phat', 'fat gaya', 'kat gaya', 'फट', 'कट'],
+    rim_bent: ['rim', 'bent', 'tedha', 'tedi', 'टेढ़', 'रिम', 'wheel bent'],
+  },
   injuries: {
     no_injury: ['nobody', 'no one', 'noone', 'not injured', 'no injur', 'all fine', 'everyone is fine', 'koi nahi', 'sab theek', 'किसी को नहीं', 'सब ठीक'],
     injured: ['injured', 'hurt', 'bleeding', 'chot', 'चोट', 'ghayal', 'घायल'],
@@ -58,6 +68,11 @@ export function matchOption(t, q) {
     return words.some((w) => w.length > 1 && t.includes(w));
   });
   if (hits.length === 1) return hits[0].id;
+  // "tubeless" contains "tube": when every other option matched only inside a longer matched phrase, take the longer one.
+  const matched = (o) => [...(syn[o.id] || []), o.en, o.hi, o.id.replace(/_/g, ' ')].filter(Boolean).map((w) => w.toLowerCase()).filter((w) => w.length > 1 && t.includes(w));
+  const longest = hits.map((o) => ({ id: o.id, w: matched(o).sort((a, b) => b.length - a.length)[0] }));
+  const winner = longest.find((x) => longest.every((y) => y === x || (x.w.length > y.w.length && x.w.includes(y.w))));
+  if (winner) return winner.id;
   // "not safe" contains "safe": prefer the negative option when both match.
   const neg = hits.find((o) => /^(no|not)(_|$)/.test(o.id));
   return hits.length > 1 && neg && /\b(not|no|nahi|nahin|never)\b|नहीं|ना\b|n't/.test(t) ? neg.id : null;
@@ -97,10 +112,15 @@ export function detectConcern(t) {
 
 function extractAnswers(t, pendingField) {
   const a = {};
-  if (has(t, ['front', 'aage', 'आगे'])) a.tyre_position = 'front';
-  if (has(t, ['rear', 'back tyre', 'peeche', 'पीछे'])) a.tyre_position = 'rear';
+  if (has(t, ['front', 'aage', 'agla', 'aagla', 'आगे', 'अगला'])) a.tyre_position = 'front';
+  if (has(t, ['rear', 'back tyre', 'back wheel', 'peeche', 'piche', 'pichla', 'pichhla', 'पीछे', 'पिछला'])) a.tyre_position = 'rear';
   if (/\b(no|not|without|nahi|नहीं)\b.{0,15}(spare|stepney|स्टेपनी)|(spare|stepney|स्टेपनी).{0,15}(nahi|नहीं|not)/.test(t)) a.spare_available = 'no';
   else if (/(have|has|got|hai|है).{0,10}(spare|stepney)|(spare|stepney|स्टेपनी).{0,10}(hai|है|available)/.test(t)) a.spare_available = 'yes';
+  if (/tubeless|tube less|ट्यूबलेस/.test(t)) a.tyre_type = 'tubeless';
+  else if (/tube[- ]?(type|wala|vala)|ट्यूब वाला|spoke/.test(t)) a.tyre_type = 'tube';
+  if (/\b(burst|torn|sidewall|side wall)\b|\bcut\b|phat gaya|fat gaya|फट/.test(t)) a.tyre_condition = 'cut_burst';
+  else if (/\brim\b.{0,15}(bent|tedha|tedi|damage|toot)|(bent|tedha).{0,10}\brim\b|रिम/.test(t)) a.tyre_condition = 'rim_bent';
+  else if (/puncture|panchar|pancher|\bnail\b|\bkeel\b|पंचर|कील/.test(t)) a.tyre_condition = 'puncture';
   for (const f of ['petrol', 'diesel', 'cng']) if (t.includes(f)) a.fuel_type = f;
   if (has(t, ['injur', 'hurt', 'bleeding', 'चोट'])) a.injuries = /\b(no|not|nobody|koi nahi)\b/.test(t) ? 'no_injury' : 'injured';
   if (has(t, ['locked inside', 'inside the car', 'andar'])) a.key_issue = 'locked_inside';
@@ -199,4 +219,9 @@ export function agentAssist({ context, lang }) {
       ? `नमस्ते ${name}, मैं Across Assist से बात कर रही हूँ। मैंने आपकी बातचीत देख ली है — मैं अभी आपकी मदद करती हूँ।`
       : `Hi ${name}, I'm from the Across Assist support team. I've read your conversation so far — I'll help you right away.`;
   return { summary, suggestedReply };
+}
+
+/** Offline: playbook questions stay in English. */
+export async function translate({ texts }) {
+  return { texts };
 }

@@ -18,7 +18,7 @@ It cannot change policy details, process refunds or payments, or answer question
 ## Services offered
 Depending on the customer's plan, assistance can include:
 - Battery assistance / jump start when the vehicle will not start because of a weak or dead battery.
-- Flat tyre assistance: help fitting the spare tyre (stepney) or arranging repair.
+- Flat tyre assistance: puncture repair on the spot (two-wheelers, and cars or autos without a spare), or fitting the spare wheel (stepney) on cars and three-wheelers.
 - Breakdown assistance: on-the-spot help from a technician for minor faults.
 - Towing / recovery to the nearest authorised workshop or dealer when the vehicle cannot be fixed on the spot.
 - Accident assistance: towing and support after a collision.
@@ -73,12 +73,14 @@ If the battery is completely dead or too old to hold charge, a jump start may no
 Tags: battery change replace replacement new battery badalna naya battery cost charge
 
 ## Flat tyre — how it is done
-Used for a puncture, burst or flat tyre.
-1. Tell us which tyre (front/rear) and whether you have a working spare (stepney).
-2. With a spare: the technician jacks up the vehicle and fits your spare tyre on the spot.
-3. Without a spare: the technician tries a puncture repair on the spot (tubeless tyres), or the vehicle is towed to the nearest tyre shop if repair is not possible and your plan covers towing.
-A new tyre or tube, if needed, is paid by you.
-Tags: flat tyre puncture burst stepney spare wheel tyre change tire panchar
+Used for a puncture, burst or flat tyre. A flat tyre is almost always fixed where the vehicle is; towing is the exception.
+- Scooter or motorcycle (two-wheelers have no stepney): tell us whether the tyre is tubeless (alloy wheels, most new scooters) or tube-type (spoke wheels). Tube-type: the technician repairs the tube on the spot. Tubeless with a nail or just flat: the technician plugs the puncture on the spot. Only a cut or burst tyre or a bent rim is taken to the nearest tyre shop on a two-wheeler carrier.
+- Car: the technician fits your stepney on the spot (and brings a jack and spanner if you don't have them). No usable stepney: a tubeless puncture is plugged on the spot. A cut, burst or side-damaged tyre or a bent rim with no usable spare goes to a tyre shop on a tow.
+- Auto / three-wheeler: the stepney is fitted on the spot; without one, the puncture is repaired on the spot.
+- If the car is on a narrow highway shoulder or in a traffic lane, please don't change the wheel yourself; wait behind the barrier for the technician.
+A puncture repair can't fix side-wall damage, a large cut or several holes close together; that is when a tow is needed.
+The labour is covered. The repair material (plug or patch), and a new tyre or tube if needed, is paid by you.
+Tags: flat tyre puncture burst stepney spare wheel tyre change tire panchar tubeless tube scooter bike puncture repair
 
 ## Fuel delivery — how it is done
 Used when the vehicle runs out of fuel.

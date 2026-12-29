@@ -548,9 +548,25 @@ export async function refreshSummary(caseId, trigger = null) {
 /* ================================================================== *
  * Interactions (one timeline across voice, WhatsApp, web chat, app)
  * ================================================================== */
+/** Playbook "customer not responding": when the customer gets back in touch, a paused case resumes. */
+async function resumeNoResponse(customerId) {
+  const rows = await db.many(`SELECT id FROM cases WHERE customer_id = $1 AND hold = 'not_responding' AND status NOT IN ('completed','cancelled')`, [customerId]);
+  if (!rows.length) return;
+  const { resumeAfterNoResponse } = await import('./caseService.js');
+  for (const r of rows) {
+    if (await resumeAfterNoResponse(r.id)) {
+      await withOutbox(async (tx, ob) => {
+        await ob.event(tx, { caseId: r.id, type: 'case.no_response_resumed', actor: 'system', detail: 'Customer got back in touch — case resumed', tone: 'g' });
+        ob.touchCase(r.id);
+      });
+    }
+  }
+}
+
 export async function logInteraction(i) {
   const phone = normalizeMobile(i.phone) || null;
   const cu = phone ? await db.one('SELECT id FROM customers WHERE mobile = $1', [phone]) : null;
+  if (cu && i.direction !== 'out') await resumeNoResponse(cu.id);
   const channel = ['voice', 'whatsapp', 'web', 'app', 'sms'].includes(i.channel) ? i.channel : 'whatsapp';
   const row = await db.one(
     `INSERT INTO interactions (ext_id, case_id, customer_id, phone, channel, direction, started_at, ended_at, duration_sec, transcript,
@@ -656,6 +672,7 @@ export async function contextForPhone(phone) {
   const m = normalizeMobile(phone);
   if (m.length !== 10) throw badRequest('A valid 10-digit mobile number is required.');
   const cu = await db.one('SELECT * FROM customers WHERE mobile = $1', [m]);
+  if (cu) await resumeNoResponse(cu.id); // the customer wrote in: a case paused for "not responding" continues
   const [rows, inter, loc] = await Promise.all([
     cu
       ? db.many(

@@ -45,13 +45,17 @@ async function structuredCall({ system, user, schema, maxTokens = 4000 }) {
 // ── 1. Understand a customer turn ───────────────────────────────────────────
 
 function catalogueForPrompt() {
-  const q = (x) => `    - ${x.field}${x.required ? ' (required)' : ''}: "${x.en}"${x.options ? ` options: ${x.options.map((o) => o.id).join(' | ')}` : ' (free text)'}`;
+  const q = (x) => `    - ${x.field}${x.required ? ' (required)' : ''}${x.cls ? ` [${x.cls.join('/')} only]` : ''}: "${x.en}"${x.options ? ` options: ${x.options.map((o) => o.id).join(' | ')}` : ' (free text)'}`;
   return [
     'Common questions (every category):',
     ...commonQuestions.map(q),
     '',
     'Categories:',
-    ...catalogue.map((c) => [`- ${c.code} — ${c.en} (${c.serviceType}). e.g. ${c.keywords.slice(0, 5).join(', ')}`, ...c.questions.map(q)].join('\n')),
+    ...catalogue.map((c) => [`- ${c.code} — ${c.en} (${c.serviceType}). e.g. ${c.keywords.slice(0, 5).join(', ')}`, ...[...new Map(c.questions.map((x) => [`${x.field}:${x.en}`, x])).values()].map(q)].join('\n')),
+    '',
+    'Tyre answers: tyre_condition "puncture" = a nail, a slow leak, or flat with no visible cause; "cut_burst" = torn, burst or sidewall damage; "rim_bent" = the wheel rim is bent or cracked.',
+    'tyre_type "tube" = tube-type (spoke wheels), "tubeless" = alloy wheels / most new scooters and cars. spare_available "no_tools" = stepney is there but no jack or spanner.',
+    'Two-wheelers (scooters, motorcycles) have no stepney: never fill spare_available for them.',
   ].join('\n');
 }
 
@@ -72,6 +76,9 @@ intent — pick one:
 category_code — the best matching category for the vehicle problem, or NONE if no problem is described.
 incident_summary — one short English sentence describing the problem if one is described, else "".
 answers — every field you can fill with confidence from THIS message (and the pending question context). Use the option id when the field has options; free text otherwise (short, in English). Do not guess.
+probe_answer — see the pending playbook question, if any.
+complaint_code — the playbook complaint the customer describes: C01 will not start, C02 stopped suddenly while driving, C03 tyre, C04 battery dead (their own view), C05 strange noise, C06 engine runs but will not move, C07 brakes, C08 overheating, C09 out of fuel / gas / charge or wrong fuel, C10 key or lock, C11 stuck (mud, ditch, water, basement), C12 warning light, C13 smoke / smell / leak, C14 accident, C15 steering, C16 gear / clutch / chain, C17 lights / horn / wiper / window, C18 EV will not charge, C19 wheel wobble / suspension, C20 loss of power / jerking, C21 door / bonnet / boot / flap, C22 vehicle on fire, C23 enquiry / status / cancellation / coverage / non-RSA; NONE if no problem is described.
+emotion / intensity — the customer's emotion this turn and its intensity: 0 calm, 1 mild (irritation, worry, tiredness), 2 strong (raised tone, repeated complaints, fear, shorter answers), 3 severe (abuse, panic, crying, refusal to continue, any safety risk). "jaldi bhejo" from someone alone on a highway at night is fear, not impatience. Unsure → anxious, 1.
 emergency — true if someone is injured, there is fire/smoke from the vehicle, or the person is in immediate danger.
 language — "hi" if the customer writes in Hindi (Devanagari or mostly Hindi words in Latin script), else "en".
 sentiment — calm | worried | angry | distressed.
@@ -86,7 +93,7 @@ ${playbookText()}`;
 const understandSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['intent', 'language', 'category_code', 'incident_summary', 'answers', 'emergency', 'sentiment', 'empathy_note'],
+  required: ['intent', 'language', 'category_code', 'incident_summary', 'answers', 'emergency', 'sentiment', 'empathy_note', 'probe_answer', 'complaint_code', 'emotion', 'intensity'],
   properties: {
     intent: { type: 'string', enum: INTENTS },
     language: { type: 'string', enum: ['en', 'hi'] },
@@ -104,6 +111,10 @@ const understandSchema = {
     emergency: { type: 'boolean' },
     sentiment: { type: 'string', enum: ['calm', 'worried', 'angry', 'distressed'] },
     empathy_note: { type: 'string' },
+    probe_answer: { type: 'string' },
+    complaint_code: { type: 'string', enum: [...Array.from({ length: 23 }, (_, i) => `C${String(i + 1).padStart(2, '0')}`), 'NONE'] },
+    emotion: { type: 'string', enum: ['angry', 'frustrated', 'annoyed', 'scared', 'anxious', 'exhausted', 'distressed', 'confused', 'embarrassed', 'sceptical', 'calm', 'rushed', 'grateful', 'abusive', 'possibly unwell'] },
+    intensity: { type: 'integer', enum: [0, 1, 2, 3] },
   },
 };
 
@@ -112,7 +123,9 @@ export async function understand({ text, stage, pendingQuestion, currentCategory
     `Reply language for empathy_note: ${lang === 'hi' ? 'Hindi (Devanagari)' : 'English'}`,
     `Conversation stage: ${stage}`,
     currentCategory ? `Current problem category: ${currentCategory}` : null,
-    pendingQuestion
+    pendingQuestion?.probe
+      ? `The assistant just asked playbook question ${pendingQuestion.field}: "${pendingQuestion.en}" — options: ${pendingQuestion.options.map((o) => `${o.id} = ${o.en}`).join(' | ')}. Put the option id that matches the reply in probe_answer ("" if the reply does not answer it; "Not sure" when they say they don't know). Do not fill answers for it.`
+      : pendingQuestion
       ? `The assistant just asked (field "${pendingQuestion.field}"): "${pendingQuestion.en}"${pendingQuestion.options ? ` — options: ${pendingQuestion.options.map((o) => `${o.id} (${o.en})`).join(', ')}. Map a typed reply to the matching option id ("No, it's stuck" → the "not" option); leave it out if the reply doesn't answer the question.` : ''}`
       : null,
     history?.length ? `Recent messages:\n${history.map((h) => `${h.sender}: ${h.text}`).join('\n')}` : null,
@@ -130,7 +143,22 @@ export async function understand({ text, stage, pendingQuestion, currentCategory
     emergency: Boolean(r.emergency),
     sentiment: r.sentiment,
     note: r.empathy_note?.trim() || '',
+    probeAnswer: r.probe_answer?.trim() || null,
+    complaintCode: r.complaint_code && r.complaint_code !== 'NONE' ? r.complaint_code : null,
+    emotion: r.emotion,
+    intensity: r.intensity,
   };
+}
+
+// ── Translation of playbook questions (fixed English source, reviewed wording) ──
+export async function translate({ texts, lang }) {
+  const r = await structuredCall({
+    system: 'Translate short roadside-assistance chat questions and answer options from English to simple everyday Hindi in Devanagari, the way a polite female support executive texts (use "आप"; keep common English words like battery, tyre, stepney, engine, clutch, EV, AdBlue, OTP as they are). Keep the meaning exact: never add, drop or soften a safety instruction or an option. Keep numbers and codes. Return the same number of items in the same order.',
+    user: JSON.stringify(texts),
+    schema: { type: 'object', additionalProperties: false, required: ['texts'], properties: { texts: { type: 'array', items: { type: 'string' } } } },
+    maxTokens: 4000,
+  });
+  return { texts: r.texts };
 }
 
 // ── 2. Knowledge-restricted Q&A ─────────────────────────────────────────────

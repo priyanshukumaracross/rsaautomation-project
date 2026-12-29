@@ -117,6 +117,31 @@ r.post('/cases/:id/note', async (req, res) => {
   await cases.crmNote(req.params.id, user(req), text);
   res.json({ ok: true });
 });
+const ACTOR_CRM = (u) => `crm:${u.sub}`;
+// ---- Playbook operations
+r.post('/cases/:id/release-hold', async (req, res) => {
+  const b = parse(z.object({ issue: z.enum(ISSUE_KEYS).optional(), note: z.string().trim().max(300).optional() }), req.body || {});
+  res.json(await cases.releaseHold(req.params.id, user(req), b));
+});
+r.post('/cases/:id/resolution', async (req, res) => {
+  const b = parse(z.object({
+    resolution: z.string().regex(/^R(0[1-9]|1[0-2])$/).optional(),
+    finding: z.object({
+      issueId: z.string().max(20).optional(), issueText: z.string().max(300).optional(), serviceDone: z.string().max(40).optional(), parts: z.string().max(300).optional(),
+      customerPaid: z.string().max(200).optional(), equipmentRight: z.boolean().optional(), equipmentNeeded: z.string().max(200).optional(), customerConfirmed: z.string().max(20).optional(),
+    }).optional(),
+  }), req.body || {});
+  const u = user(req);
+  res.json(await cases.setResolution(req.params.id, { id: u.sub, label: ACTOR_CRM(u) }, b));
+});
+r.post('/cases/:id/root-cause', async (req, res) => {
+  const { code } = parse(z.object({ code: z.string().regex(/^RC-0[1-9]$/) }), req.body || {});
+  res.json(await cases.setRootCause(req.params.id, user(req), code));
+});
+r.post('/cases/:id/no-response', async (req, res) => {
+  const { channel } = parse(z.object({ channel: z.enum(['call', 'whatsapp', 'sms']).default('call') }), req.body || {});
+  res.json(await cases.noResponseAttempt(req.params.id, user(req), { channel }));
+});
 r.post('/cases/:id/retry', async (req, res) => {
   await cases.retrySearch(req.params.id);
   res.json({ ok: true });

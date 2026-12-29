@@ -39,7 +39,9 @@ const setTime = (key) => `times = times || jsonb_build_object('${key}', now())`;
  * @param {object} input  { vehicleId, issue, loc, drop:{kind,line1?,lat?,lng?}, description?, remarks?, txn?, method? }
  * @param {object} ctx    { source: 'app'|'crm', actor }
  */
-export async function createCase(customerId, input, ctx = { source: 'app' }) {
+export async function createCase(customerId, inputIn, ctx = { source: 'app' }) {
+  let input = inputIn;
+  const hold = input.hold ? String(input.hold).slice(0, 40) : null; // 'tech_desk' | 'emergency' | 'scheduled' | 'coverage_check' (playbook)
   const issue = ISSUES[input.issue];
   if (!issue) throw badRequest('Choose what happened.');
   const vehicle = await db.one('SELECT * FROM vehicles WHERE id = $1 AND customer_id = $2', [input.vehicleId, customerId]);
@@ -71,6 +73,18 @@ export async function createCase(customerId, input, ctx = { source: 'app' }) {
     await tx.query('SELECT id FROM vehicles WHERE id = $1 FOR UPDATE', [vehicle.id]);
     const open = await tx.one(`SELECT id FROM cases WHERE vehicle_id = $1 AND status NOT IN ('completed','cancelled') LIMIT 1`, [vehicle.id]);
     if (open) throw conflict(`You already have a request in progress (${open.id}).`, 'active_case', { caseId: open.id });
+    // Playbook: duplicate = same vehicle number and mobile within 24 hours → merge, do not create. The same number
+    // plate can sit on two customer records (dealer + owner); an open request on it within 24 h is the same request.
+    const dup = await tx.one(
+      `SELECT c.id FROM cases c JOIN vehicles v ON v.id = c.vehicle_id JOIN customers cu ON cu.id = c.customer_id
+        WHERE upper(regexp_replace(v.reg, '[^A-Za-z0-9]', '', 'g')) = upper(regexp_replace($1, '[^A-Za-z0-9]', '', 'g'))
+          AND (v.id <> $2) AND c.status NOT IN ('completed','cancelled') AND c.created_at > now() - interval '24 hours' LIMIT 1`,
+      [vehicle.reg, vehicle.id],
+    );
+    if (dup) throw conflict(`A request for ${vehicle.reg} is already in progress (${dup.id}).`, 'active_case', { caseId: dup.id, duplicate: true });
+    // Repeat dispatch within 72 h (playbook KPI; frustrated customer): link it so the agent reads the history in one line.
+    const repeat = await tx.one(`SELECT id, issue FROM cases WHERE vehicle_id = $1 AND status = 'completed' AND created_at > now() - interval '72 hours' ORDER BY created_at DESC LIMIT 1`, [vehicle.id]);
+    if (repeat) input = { ...input, intake: { ...(input.intake || {}), repeatOf: { caseId: repeat.id, issue: repeat.issue } } };
 
     const cov = await coverageFor(vehicle.id, tx);
     const seq = (await tx.one(`SELECT nextval('case_seq')::int AS n`)).n;
@@ -93,12 +107,22 @@ export async function createCase(customerId, input, ctx = { source: 'app' }) {
 
     await tx.query(
       `INSERT INTO cases (id, customer_id, vehicle_id, plan_id, issue, service, tow, source, paid, amount, txn, pay_method,
-                          incident, drop_loc, description, remarks, times, vcrf, drop_route, ext_ref, whatsapp, intake)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16, jsonb_build_object('created', now()), '{}'::jsonb, $17::jsonb, $18, $19, $20::jsonb)`,
+                          incident, drop_loc, description, remarks, times, vcrf, drop_route, ext_ref, whatsapp, intake, hold, needs_attention)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16, jsonb_build_object('created', now()), '{}'::jsonb, $17::jsonb, $18, $19, $20::jsonb, $21, $22)`,
       [id, customerId, vehicle.id, cov.covered ? cov.plan.id : null, input.issue, issue.svc, issue.tow, ctx.source || 'app',
         paid, amount, txn, method, json(incident), json(drop), input.description || issue.sub, input.remarks || '', json(dropRoute),
-        input.extRef || null, input.whatsapp || null, json(input.intake || null)],
+        input.extRef || null, input.whatsapp || null, json(input.intake || null), hold, !!hold],
     );
+    if (hold) {
+      const HOLD_TEXT = {
+        emergency: 'Emergency hold (playbook D9): safety first, a colleague releases it to dispatch',
+        tech_desk: 'Hold for the technical desk (playbook D1): an expert calls the customer before dispatch',
+        scheduled: 'Scheduled service (playbook SRV-SCH): nobody at the vehicle now or booked for later — a colleague confirms the time, then releases it',
+        coverage_check: 'Coverage check (playbook exclusion): commercial use on a private policy — confirm a paid service (rate card) with the customer before dispatch',
+      };
+      await ob.event(tx, { caseId: id, type: 'case.hold', actor: 'system', detail: HOLD_TEXT[hold] || `On hold: ${hold}`, tone: 'o' });
+    }
+    if (input.intake?.repeatOf) await ob.event(tx, { caseId: id, type: 'case.repeat', actor: 'system', detail: `Repeat: ${input.intake.repeatOf.caseId} for this vehicle was completed in the last 72 h`, tone: 'o' });
     await ob.event(tx, {
       caseId: id, type: 'case.created', actor: ctx.actor || ACTOR.customer(customerId),
       detail: `${issue.t} · ${vehicle.make} ${vehicle.model} (${vehicle.reg}) · ${cov.covered ? `plan #${cov.plan.id}` : paid ? `paid ₹${amount}` : 'pay-per-use'}${incident.approx ? ' · location approximate' : ''}`,
@@ -106,7 +130,7 @@ export async function createCase(customerId, input, ctx = { source: 'app' }) {
     });
     await ob.notify(tx, { audience: 'customer', recipient: customerId, caseId: id, title: 'Assistance request received', body: `Case ${id} · We're finding a partner near you.` });
     ob.touchCase(id);
-    ob.afterCommit(() => tryAssign(id));
+    if (!hold) ob.afterCommit(() => tryAssign(id));
     return id;
   });
   return toCustomerCase(await loadCase(result));
@@ -132,7 +156,7 @@ async function endLiveAssignment(tx, ob, c, status, title, body) {
   return a;
 }
 
-export async function cancelCase(caseId, { by, actorId, reason }) {
+export async function cancelCase(caseId, { by, actorId, reason, resolution = null }) {
   await withOutbox(async (tx, ob) => {
     const c = await lockOwnCase(tx, caseId, by === 'customer' ? actorId : null);
     if (['completed', 'cancelled'].includes(c.status)) throw conflict('This request is already closed.');
@@ -141,8 +165,9 @@ export async function cancelCase(caseId, { by, actorId, reason }) {
     }
     await endLiveAssignment(tx, ob, c, 'customer', 'Case cancelled', `${c.id} was cancelled ${by === 'customer' ? 'by the customer' : 'by Across Assist'}. No further action needed.`);
     await tx.query(
-      `UPDATE cases SET status = 'cancelled', cancel_reason = $2, cancelled_by = $3, needs_attention = false, updated_at = now(), ${setTime('cancelled')} WHERE id = $1`,
-      [c.id, reason || 'Cancelled', by],
+      `UPDATE cases SET status = 'cancelled', cancel_reason = $2, cancelled_by = $3, needs_attention = false, hold = NULL,
+              resolution = COALESCE(resolution, $4), updated_at = now(), ${setTime('cancelled')} WHERE id = $1`,
+      [c.id, reason || 'Cancelled', by, resolution || 'R08'],
     );
     if (c.paid && c.txn) await payments.refund(tx, c.txn);
     await ob.event(tx, { caseId: c.id, type: 'case.cancelled', actor: by === 'customer' ? ACTOR.customer(actorId) : ACTOR.crm(actorId), detail: `${by}: ${reason || '—'}${c.paid && c.amount ? ` · refund ₹${c.amount} initiated` : ''}`, tone: 'o' });
@@ -361,7 +386,7 @@ const CUSTOMER_MSG = {
   completed: () => ['Assistance completed', 'Your VCRF will be ready shortly.'],
 };
 
-export async function advanceCase(vendorId, caseId, { force = false } = {}) {
+export async function advanceCase(vendorId, caseId, { force = false, finding = null } = {}) {
   await withOutbox(async (tx, ob) => {
     const a = await lockAssignment(tx, vendorId, caseId, ['active']);
     const c = await tx.one('SELECT * FROM cases WHERE id = $1 FOR UPDATE', [caseId]);
@@ -384,10 +409,18 @@ export async function advanceCase(vendorId, caseId, { force = false } = {}) {
     const km = target && c.partner_loc ? roadKm(c.partner_loc, target) : next === 'reached' || next === 'atdrop' ? 0 : null;
     const flags = flag ? [...(c.flags || []), flag] : c.flags || [];
     const done = next === 'completed';
+    // Playbook: the technician finding form is mandatory before closing a case that was diagnosed by the probing flow.
+    if (done && c.intake?.probe && !finding && !c.finding) throw conflict('Fill in what you found before closing the job.', 'finding_required');
+    if (done && finding) {
+      await tx.query('UPDATE cases SET finding = $2::jsonb, resolution = COALESCE(resolution, $3) WHERE id = $1', [caseId, json({ ...finding, at: new Date().toISOString(), by: vendorId }), deriveResolution(c, finding)]);
+      const planned = c.intake?.probe?.outcome?.issues || [];
+      if (finding.issueId && planned.length && !planned.includes(finding.issueId)) await ob.event(tx, { caseId, vendorId, type: 'case.mismatch', actor: ACTOR.vendor(vendorId), detail: `Technician found ${finding.issueId}; diagnosis said ${planned.join(', ')} — QA to assign a root cause`, tone: 'o' });
+      if (finding.equipmentRight === false) await ob.event(tx, { caseId, vendorId, type: 'case.wrong_equipment', actor: ACTOR.vendor(vendorId), detail: `Wrong equipment: needed ${finding.equipmentNeeded || '—'}`, tone: 'o' });
+    }
     const vcrfReady = vcrfDone(c.vcrf, c.tow);
     await tx.query(
       `UPDATE cases SET status = $2, flags = $3::jsonb, distance_km = $4, eta_min = $5, updated_at = now(), ${`times = times || jsonb_build_object($2::text, now())`}
-              ${done ? `, completed_at = now(), vcrf_status = '${vcrfReady ? 'ready' : 'in_progress'}'` : ''}
+              ${done ? `, completed_at = now(), vcrf_status = '${vcrfReady ? 'ready' : 'in_progress'}', resolution = COALESCE(resolution, '${c.tow ? 'R05' : 'R02'}')` : ''}
         WHERE id = $1`,
       [caseId, next, json(flags), km, km != null ? etaMinutes(km) : null],
     );
@@ -532,6 +565,102 @@ export async function crmNote(caseId, user, text) {
 export async function retrySearch(caseId) {
   await db.query(`UPDATE cases SET last_search_at = NULL WHERE id = $1 AND status = 'searching'`, [caseId]);
   kick();
+}
+
+/* ---------------- Playbook: hold release, closure codes, not responding ---------------- */
+
+/** Technical desk / supervisor releases a held case (D1 / D9) to dispatch, optionally with a changed service. */
+export async function releaseHold(caseId, user, { issue = null, note = '' } = {}) {
+  await withOutbox(async (tx, ob) => {
+    const c = await tx.one('SELECT * FROM cases WHERE id = $1 FOR UPDATE', [caseId]);
+    if (!c) throw notFound('Case not found.');
+    if (!c.hold) throw conflict('This case is not on hold.');
+    const it = issue && ISSUES[issue] ? ISSUES[issue] : null;
+    await tx.query(
+      `UPDATE cases SET hold = NULL, needs_attention = false, issue = COALESCE($2, issue), service = COALESCE($3, service), tow = COALESCE($4, tow), last_search_at = NULL, updated_at = now() WHERE id = $1`,
+      [caseId, it ? issue : null, it ? it.svc : null, it ? it.tow : null],
+    );
+    await ob.event(tx, { caseId, type: 'case.hold_released', actor: ACTOR.crm(user.sub), detail: `${user.name}: released to dispatch${it ? ` as ${it.t}` : ''}${note ? ` · ${note}` : ''}`, tone: 'g' });
+    ob.touchCase(caseId);
+    ob.afterCommit(() => tryAssign(caseId));
+  });
+  return crmCase(caseId);
+}
+
+/**
+ * Resolution code (R01–R12) and the technician finding form (playbook "Technician finding form, mandatory before closure"):
+ * { issueId, issueText, serviceDone, parts, customerPaid, equipmentRight, equipmentNeeded, photo, customerConfirmed, rootCause }
+ */
+/** Resolution code from the finding form when nobody chose one: planned service vs. what was actually done. */
+export function deriveResolution(c, f = {}) {
+  if (f.equipmentRight === false) return 'R07';
+  const towDone = f.serviceDone ? /tow|flatbed|winch|recovery|SRV-(TOW|TFB|TFL|TEV|TYR|WFA|ACR|WIN)/i.test(f.serviceDone) : c.tow;
+  if (c.tow && !towDone) return 'R06';
+  if (!c.tow && towDone) return 'R04';
+  if (c.tow) return 'R05';
+  const planned = c.intake?.probe?.outcome?.issues || [];
+  if (f.issueId && planned.length && !planned.includes(f.issueId)) return 'R03';
+  return c.intake?.probe?.booking?.srv === 'SRV-PHN' ? 'R01' : 'R02';
+}
+
+export async function setResolution(caseId, actor, { resolution = null, finding = null }) {
+  await withOutbox(async (tx, ob) => {
+    const c = await tx.one('SELECT * FROM cases WHERE id = $1 FOR UPDATE', [caseId]);
+    if (!c) throw notFound('Case not found.');
+    resolution ||= deriveResolution(c, finding || c.finding || {});
+    if (!/^R(0[1-9]|1[0-2])$/.test(resolution || '')) throw badRequest('Choose a resolution code (R01–R12).');
+    await tx.query('UPDATE cases SET resolution = $2, finding = COALESCE($3::jsonb, finding), updated_at = now() WHERE id = $1', [caseId, resolution, finding ? json({ ...finding, at: new Date().toISOString(), by: actor.id }) : null]);
+    const planned = c.intake?.probe?.outcome?.issues || [];
+    const mismatch = finding?.issueId && planned.length && !planned.includes(finding.issueId);
+    await ob.event(tx, { caseId, type: 'case.resolution', actor: actor.label, detail: `${resolution}${finding?.issueId ? ` · technician found ${finding.issueId}` : ''}${mismatch ? ` · MISMATCH with diagnosis (${planned.join(', ')}) — QA to assign a root cause` : ''}`, tone: mismatch ? 'o' : 'g' });
+    ob.touchCase(caseId);
+  });
+  return crmCase(caseId);
+}
+
+/** Root cause (RC-01–RC-09) for a diagnosis mismatch, assigned by QA. */
+export async function setRootCause(caseId, user, code) {
+  if (!/^RC-0[1-9]$/.test(code || '')) throw badRequest('Choose a root-cause code (RC-01–RC-09).');
+  await db.query(`UPDATE cases SET finding = COALESCE(finding, '{}'::jsonb) || jsonb_build_object('rootCause', $2::text), updated_at = now() WHERE id = $1`, [caseId, code]);
+  await crmNote(caseId, user, `Root cause ${code}`);
+  return crmCase(caseId);
+}
+
+/**
+ * Customer not responding (playbook p. 12): three call or WhatsApp attempts over 30 minutes, then close as per SOP with an
+ * SMS that keeps the case open for 24 hours. Each call records one attempt; the third (at least 30 min after the first)
+ * puts the case on hold 'not_responding'; the sweep cancels it with R09 after 24 h unless the customer comes back.
+ */
+export async function noResponseAttempt(caseId, user, { channel = 'call' } = {}) {
+  let closed = false;
+  await withOutbox(async (tx, ob) => {
+    const c = await tx.one('SELECT * FROM cases WHERE id = $1 FOR UPDATE', [caseId]);
+    if (!c) throw notFound('Case not found.');
+    if (['completed', 'cancelled'].includes(c.status)) throw conflict('This request is already closed.');
+    const attempts = [...(c.contact_attempts || []), { at: new Date().toISOString(), channel, by: user.name }];
+    const spanMin = (Date.now() - new Date(attempts[0].at).getTime()) / 60000;
+    closed = attempts.length >= 3 && spanMin >= 30;
+    await tx.query(`UPDATE cases SET contact_attempts = $2::jsonb, hold = CASE WHEN $3 THEN 'not_responding' ELSE hold END, needs_attention = true, updated_at = now() WHERE id = $1`, [caseId, json(attempts), closed]);
+    await ob.event(tx, { caseId, type: 'case.no_response', actor: ACTOR.crm(user.sub), detail: `Attempt ${attempts.length} (${channel}) — customer not responding${closed ? ' · 3 attempts over 30 min: case paused, SMS sent, kept open 24 h' : attempts.length >= 3 ? ` · wait until ${Math.ceil(30 - spanMin)} more min have passed before closing` : ''}`, tone: 'o' });
+    if (closed) {
+      await ob.notify(tx, { audience: 'customer', recipient: c.customer_id, caseId, kind: 'info', title: 'We could not reach you', body: `We tried to reach you 3 times about ${caseId}. Your request stays open for 24 hours — reply or call us and we will continue.` });
+    }
+    ob.touchCase(caseId);
+  });
+  return { ...(await crmCase(caseId)), pausedNoResponse: closed };
+}
+
+/** The customer came back (any channel) on a case paused for no response. */
+export async function resumeAfterNoResponse(caseId) {
+  const r = await db.one(`UPDATE cases SET hold = NULL, contact_attempts = '[]'::jsonb, last_search_at = NULL WHERE id = $1 AND hold = 'not_responding' RETURNING id`, [caseId]);
+  if (r) kick();
+  return !!r;
+}
+
+/** Sweep: cases paused for no response for 24 h are cancelled with R09. */
+export async function sweepNoResponse() {
+  const rows = await db.many(`SELECT id, contact_attempts FROM cases WHERE hold = 'not_responding' AND status NOT IN ('completed','cancelled') AND updated_at < now() - interval '24 hours' LIMIT 20`);
+  for (const r of rows) await cancelCase(r.id, { by: 'crm', actorId: 0, reason: 'Customer not reachable / not at vehicle (3 attempts, kept open 24 h)', resolution: 'R09' }).catch(() => {});
 }
 
 export { toCustomerCase, forbidden };

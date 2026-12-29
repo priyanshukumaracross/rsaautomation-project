@@ -67,7 +67,7 @@ services:
     plan: starter # needed for the persistent disk (conversation state)
     region: ohio
     rootDir: .
-    buildCommand: npm ci --workspace whatsapp-bot --include-workspace-root=false
+    buildCommand: npm ci --workspace whatsapp-bot --workspace @rsa/shared --include-workspace-root=false
     startCommand: npm start --workspace whatsapp-bot
     healthCheckPath: /health
     autoDeploy: true

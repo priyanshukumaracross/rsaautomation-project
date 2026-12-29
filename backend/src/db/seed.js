@@ -34,16 +34,16 @@ export const DEMO = {
 
 const VENDORS = [
   { id: 'VND-1042', pass: 'Balaji@123', mobile: '9810012345', org: 'Shree Balaji Towing Services', ini: 'SB', owner: 'Rakesh Agarwal', city: 'Gurugram, Haryana', city_name: 'Gurugram', state: 'Haryana', geo: 'Plot 12, NH 48 Service Road, Sector 34, Gurugram, Haryana - 122001', zone: 'Gurugram · South Delhi', gst: '06ABCPA1234F1Z5', since: 'Mar 2021', rating: 4.8, depot: 'Sector 34 yard, NH 48 service road',
-    caps: ['RSR', '2W FBT', 'UL', '4W FBT'], services: ['tow_bd', 'tow_acc', 'tyre', 'battery', 'fuel', 'key'], base: [28.4268, 77.0350],
+    caps: ['RSR', '2W FBT', 'UL', '4W FBT'], services: ['tow_bd', 'tow_acc', 'tyre', 'battery', 'fuel', 'key', 'repair'], base: [28.4268, 77.0350],
     fleet_loc: { RSR: '7JWV+4F, SECTOR 34, NH 48 SERVICE ROAD, GURUGRAM, HARYANA 122001', '2W FBT': '7JWV+4F, SECTOR 34, NH 48 SERVICE ROAD, GURUGRAM, HARYANA 122001', UL: '6MX2+9P, NH 48, NEAR KHERKI DAULA TOLL, MANESAR, HARYANA 122051', '4W FBT': '8J63+QW, MG ROAD, SECTOR 28, GURUGRAM, HARYANA 122002' } },
   { id: 'VND-2087', pass: 'Quick@123', mobile: '9899054321', org: 'QuickFix Roadside Services', ini: 'QF', owner: 'Neeraj Bhatia', city: 'Noida, Uttar Pradesh', city_name: 'Noida', state: 'Uttar Pradesh', geo: 'C-41, Sector 63, Noida, Uttar Pradesh - 201301', zone: 'Noida · Greater Noida', gst: '09AAKFQ5521M1Z2', since: 'Aug 2022', rating: 4.9, depot: 'Sector 63 workshop, Noida',
-    caps: ['RSR', '2W FBT', '4W FBT', '4W ZeroDegree'], services: ['tow_bd', 'tyre', 'battery', 'fuel'], base: [28.6270, 77.3780],
+    caps: ['RSR', '2W FBT', '4W FBT', '4W ZeroDegree'], services: ['tow_bd', 'tyre', 'battery', 'fuel', 'repair'], base: [28.6270, 77.3780],
     fleet_loc: { RSR: 'JCG8+5R, C-41, SECTOR 63, NOIDA, UTTAR PRADESH 201301', '2W FBT': 'JCG8+5R, C-41, SECTOR 63, NOIDA, UTTAR PRADESH 201301', '4W FBT': 'FC2X+7M, NOIDA-GREATER NOIDA EXPRESSWAY, SECTOR 135, UTTAR PRADESH 201304', '4W ZeroDegree': 'FC2X+7M, NOIDA-GREATER NOIDA EXPRESSWAY, SECTOR 135, UTTAR PRADESH 201304' } },
   { id: 'VND-1107', pass: 'Highway@123', mobile: '9811177203', org: 'Gurugram Highway Recovery', ini: 'GH', owner: 'Sunil Yadav', city: 'Gurugram, Haryana', city_name: 'Gurugram', state: 'Haryana', geo: 'Sohna Road, Sector 49, Gurugram, Haryana - 122018', zone: 'Gurugram · Sohna Road', gst: '06AAGFG7720K1Z9', since: 'Jan 2023', rating: 4.7, depot: 'Sector 49 yard, Sohna Road',
-    caps: ['RSR', '2W FBT', '4W FBT', 'UL'], services: ['tow_bd', 'tow_acc', 'tyre', 'battery'], base: [28.4120, 77.0430],
+    caps: ['RSR', '2W FBT', '4W FBT', 'UL'], services: ['tow_bd', 'tow_acc', 'tyre', 'battery', 'repair'], base: [28.4120, 77.0430],
     fleet_loc: { RSR: 'SOHNA ROAD, SECTOR 49, GURUGRAM 122018', '2W FBT': 'SOHNA ROAD, SECTOR 49, GURUGRAM 122018', '4W FBT': 'SOHNA ROAD, SECTOR 49, GURUGRAM 122018', UL: 'SOHNA ROAD, SECTOR 49, GURUGRAM 122018' } },
   { id: 'VND-1215', pass: 'Delhi@123', mobile: '9811215215', org: 'Delhi Quick Assist', ini: 'DQ', owner: 'Harpreet Singh', city: 'New Delhi, Delhi', city_name: 'New Delhi', state: 'Delhi', geo: 'Mehrauli–Badarpur Road, Saket, New Delhi - 110017', zone: 'South & Central Delhi', gst: '07AAJFD1215P1Z3', since: 'Jun 2022', rating: 4.6, depot: 'Saket depot',
-    caps: ['RSR', '2W FBT', '4W FBT', 'Mini Truck'], services: ['tow_bd', 'tow_acc', 'tyre', 'battery', 'fuel', 'key'], base: [28.5245, 77.2066],
+    caps: ['RSR', '2W FBT', '4W FBT', 'Mini Truck'], services: ['tow_bd', 'tow_acc', 'tyre', 'battery', 'fuel', 'key', 'repair'], base: [28.5245, 77.2066],
     fleet_loc: { RSR: 'SAKET, NEW DELHI 110017', '2W FBT': 'SAKET, NEW DELHI 110017', '4W FBT': 'SAKET, NEW DELHI 110017', 'Mini Truck': 'SAKET, NEW DELHI 110017' } },
   { id: 'VND-3001', pass: 'Star@123', mobile: '9811130010', org: 'Star Highway Recovery', ini: 'SH', owner: 'Mahesh Gupta', city: 'Faridabad, Haryana', city_name: 'Faridabad', state: 'Haryana', geo: 'Sector 37, Faridabad', zone: 'Faridabad', gst: '06AAKFS3001Q1Z1', since: 'Feb 2020', rating: 4.2, depot: 'Sector 37 Faridabad', status: 'inactive',
     caps: ['4W FBT'], services: ['tow_bd', 'tow_acc'], base: [28.4744, 77.3036], fleet_loc: {} },
@@ -101,8 +101,9 @@ const DESC = {
   battery: ['Vehicle will not start, dashboard lights flicker. Battery likely drained.', 'Left headlights on overnight, battery dead.'],
   fuel: ['Ran out of fuel, needs 5 litres of petrol.'],
   key: ['Keys locked inside the vehicle.'],
+  repair: ['Clutch cable snapped; replaced on the spot.', 'Chain came off the sprocket.'],
 };
-const SVC_ISSUE = { tow_bd: 'breakdown', tow_acc: 'accident', tyre: 'tyre', battery: 'battery', fuel: 'fuel', key: 'key' };
+const SVC_ISSUE = { tow_bd: 'breakdown', tow_acc: 'accident', tyre: 'tyre', battery: 'battery', fuel: 'fuel', key: 'key', repair: 'repair' };
 const DRIVERS = ['Ramesh Kumar', 'Sunil Yadav', 'Imran Khan', 'Vikas Sharma', 'Deepak Chauhan', 'Salman Ali', 'Ajay Tomar', 'Mohit Saini'];
 
 function rng(seed) {

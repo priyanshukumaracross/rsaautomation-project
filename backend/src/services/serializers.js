@@ -158,6 +158,14 @@ export function toVendorCase(a, c) {
     waUpdates: !!c.whatsapp, // customer gets status updates in their chat (AI assistant / WhatsApp)
     // What the customer told the AI assistant (no transcript, no contact details).
     intake: c.intake ? { channel: c.intake.channel, summary: c.intake.summary, emergency: !!c.intake.emergency, answers: c.intake.answers || [] } : null,
+    // Playbook diagnosis for the technician: what to expect, what to bring, precautions. The finding form is
+    // mandatory before closing when the case was probed.
+    playbook: c.intake?.probe ? (({ outcome: o = {}, booking: b = {}, safety = [] }) => ({
+      outcome: o.name || null, issues: o.issues || [], confidence: o.confidence || null, service: b.srvName || null, srv: b.srv || null,
+      alternative: o.altName || null, tech: b.tech || null, equipment: b.equipment || null, precautions: b.precautions || null,
+      pays: b.pays || null, safety: safety.map((x) => x.trigger),
+    }))(c.intake.probe) : null,
+    findingRequired: !!c.intake?.probe,
     rejectReason: a.status === 'rejected' ? a.reason : undefined,
     releaseReason: a.status === 'released' ? a.reason : undefined,
     customer: {
@@ -213,6 +221,11 @@ export function toCrmCase(c) {
     waStatus: c.wa_status || null,
     intake: c.intake || null,
     needsAttention: c.needs_attention,
+    // Playbook: probing record (intake.probe), hold (D1 / D9 / not responding), closure code + technician finding.
+    hold: c.hold || null,
+    resolution: c.resolution || null,
+    finding: c.finding || null,
+    contactAttempts: c.contact_attempts || [],
     customer: { id: cu.id, name: `${cu.first_name || ''} ${cu.last_name || ''}`.trim(), mobile: cu.mobile, email: cu.email, city: cu.city },
     vehicle: vehicleView(c.vehicle_row),
     towing: towingView(c),

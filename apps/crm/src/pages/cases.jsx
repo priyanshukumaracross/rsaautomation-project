@@ -7,6 +7,7 @@ import { Ic, cx, StatusBadge, OpsMap, MARKERS, Modal, fDT, fTime, fTimeS, ago, d
 import { remainingPath, routePoints } from '@rsa/shared/livemap';
 import { JourneyPanel } from './journey.jsx';
 import { CaseCalls } from './recordings.jsx';
+import { HoldNote, ProbePanel, ClosurePanel } from './playbook.jsx';
 
 const TABS = [['active', 'Active'], ['attention', 'Needs attention'], ['searching', 'Searching'], ['enroute', 'En route'], ['completed', 'Completed'], ['cancelled', 'Cancelled'], ['', 'All']];
 
@@ -48,7 +49,7 @@ export function Cases() {
               <td>{c.customer?.name}<div className="xs muted mono">{c.customer?.mobile}</div></td>
               <td>{c.vehicle?.make} {c.vehicle?.model}<div className="xs muted mono">{c.vehicle?.reg}</div></td>
               <td className="sm" style={{ maxWidth: 240 }}>{c.loc?.line1}</td>
-              <td><StatusBadge c={c} /></td>
+              <td><StatusBadge c={c} />{c.hold && <div><span className="badge b-warn nodot" title="Playbook hold — not offered to partners until released">{({ tech_desk: 'Tech desk', emergency: 'Emergency hold', scheduled: 'Scheduled', coverage_check: 'Coverage check', not_responding: 'Not responding' })[c.hold] || c.hold}</span></div>}</td>
               <td>{c.vendor?.org || <span className="muted">—</span>}</td>
               <td><SourceBadge s={c.source} /></td>
             </tr>
@@ -207,13 +208,15 @@ export function CaseDetail() {
         <div className="stepper" style={{ marginTop: 16 }}>
           {STAGES.map((s, i) => <div key={s.k} className={c.status === 'cancelled' ? '' : c.skip?.includes(i) ? 'sk' : i < c.stage || c.stage === 6 ? 'd' : i === c.stage ? 'c' : ''}><i />{s.t}<span className="mono muted" style={{ fontWeight: 500 }}>{fTime(c.times?.[i])}</span></div>)}
         </div>
-        {c.needsAttention && c.status === 'searching' && <div className="note bad" style={{ marginTop: 14 }}><Ic n="alert" c="s" /><span><b>No eligible partner is online and in range.</b> Assign one manually, or call a partner and ask them to go online — the engine retries automatically.</span></div>}
+        {c.needsAttention && !c.hold && c.status === 'searching' && <div className="note bad" style={{ marginTop: 14 }}><Ic n="alert" c="s" /><span><b>No eligible partner is online and in range.</b> Assign one manually, or call a partner and ask them to go online — the engine retries automatically.</span></div>}
         {a?.status === 'offered' && <div className="note warn" style={{ marginTop: 14 }}><Ic n="clock" c="s" /><span>Offered to <b>{a.vendorId}</b> ({a.distanceKm} km) {a.acceptDeadline - Date.now() > 3600000 ? <> — waiting for the partner to accept or reject (no accept timer).</> : <> — accept window ends in <b className="mono">{countdown(a.acceptDeadline)}</b>. If it lapses the engine moves to the next nearest partner.</>}</span></div>}
         {a?.status === 'accepted' && <div className="note info" style={{ marginTop: 14 }}><Ic n="tow" c="s" /><span><b>{a.vendorId}</b> accepted — vehicle must be dispatched within <b className="mono">{countdown(a.dispatchDeadline)}</b>.</span></div>}
         {c.flags?.length > 0 && <div className="note warn" style={{ marginTop: 14 }}><Ic n="flag" c="s" /><span>{c.flags.join(' · ')}</span></div>}
+        <HoldNote c={c} act={act} />
       </div>
       <div className="cd">
         <div className="stack" style={{ '--g': '16px' }}>
+          {c.intake?.probe && <ProbePanel c={c} />}
           {c.intake && <Intimation c={c} />}
           <div className="card mapcard" style={{ height: 420 }}>
             <OpsMap items={items} lines={lines} fitKey={`${c.status}:${!!pos?.ll}:${pos?.vid}`} fitPoints={[c.loc, c.tow ? c.drop : null, pos?.ll].filter(Boolean)} />
@@ -242,6 +245,7 @@ export function CaseDetail() {
         </div>
         <div className="stack" style={{ '--g': '16px' }}>
           <JourneyPanel c={c} onChange={load} />
+          <ClosurePanel c={c} act={act} />
           <div className="card p stack"><h2>Customer</h2><dl className="kv">
             <div><dt>Name</dt><dd>{c.customer?.name || '—'}</dd></div><div><dt>Mobile</dt><dd className="mono"><a href={`tel:+91${c.customer?.mobile}`}>{c.customer?.mobile}</a></dd></div>
             <div className="full"><dt>Incident</dt><dd>{c.loc?.line1}{c.loc?.line2 ? `, ${c.loc.line2}` : ''}{c.loc?.approx && <span className="badge b-warn nodot" style={{ marginLeft: 6 }}>approx.</span>}</dd></div>

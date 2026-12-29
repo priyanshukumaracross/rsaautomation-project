@@ -22,6 +22,8 @@ import { isAbusive, learnedFor, reviewCall } from './learningService.js';
 import { on } from './eventBus.js';
 import { log } from '../lib/logger.js';
 import { HttpError } from '../lib/errors.js';
+import * as probe from './probeService.js';
+import { matchAnswer, detectSafety, CANCEL_REASONS, CLOSING_TIPS } from '@rsa/shared/playbook';
 
 const V = () => config.voice;
 
@@ -101,6 +103,53 @@ function callState(conversationId, init = {}) {
   }
   return s;
 }
+/** The vehicle this call is about: owner verified by OTP, the registration said, or the caller's only vehicle. */
+async function callVehicle(p, st) {
+  const callerMobile = p.session?.k === 'c' ? p.session.phone : normalizeMobile(p.registered_mobile || st.verifiedMobile || p.caller_id);
+  if (st.ownerVerified) return { id: st.ownerVerified.vehicleId };
+  const cust = isIndianMobile(callerMobile) ? await db.one('SELECT id FROM customers WHERE mobile = $1', [callerMobile]) : null;
+  if (!cust) return null;
+  const reg = normPlate(p.vehicle_registration || st.probeReg || '');
+  if (reg) st.probeReg = reg;
+  const vehicles = await db.many('SELECT id, reg FROM vehicles WHERE customer_id = $1 ORDER BY id', [cust.id]);
+  return vehicles.find((v) => reg && (normPlate(v.reg) === reg || normPlate(v.reg).endsWith(reg))) || (vehicles.length === 1 ? vehicles[0] : null);
+}
+
+/** One engine step → what the voice agent says next. */
+function voiceStep(step, st) {
+  const fresh = (step.safety || []).filter((r) => !st.probe.said.includes(r.id));
+  st.probe.said.push(...fresh.map((r) => r.id));
+  const safetyFirst = fresh.map((r) => `${r.id}: ${r.say}`);
+  const base = { safety_to_say: safetyFirst, priority: step.priority, handoff: step.handoff ? step.handoff.reason : null };
+  const pre = safetyFirst.length ? `First say the safety instruction(s) calmly in their language: ${safetyFirst.join(' / ')}. ` : '';
+  const hand = step.handoff ? ` A colleague must join (${step.handoff.to}): after this, call escalate (trigger ${/SAF-/.test(step.handoff.reason) ? 'not_safe' : 'not_understood_twice'}, priority ${step.priority === 'P0'}).` : '';
+  if (step.type === 'question' && step.id === 'FIX') {
+    return { ...base, step: 'question', question_id: 'FIX', question: step.text, options: step.options.map((o) => ({ answer_id: o.id, text: o.text })),
+      say_hint: `${pre}${step.guidance ? `Guide them through this, one step at a time, and wait while they try it: "${step.guidance}" Then ask if it worked.` : `Ask: "${step.text}"`} Call diagnose with question_id FIX: FIX-A1 if it is solved / they will drive to the workshop, FIX-A2 if they still need help (the playbook then sends its other service).${hand}` };
+  }
+  if (step.type === 'question') {
+    return { ...base, step: 'question', question_id: step.id, question: step.text, options: step.options.map((o) => ({ answer_id: o.id, text: o.text })), note: step.note,
+      say_hint: `${pre}Ask in the caller's language, short and natural (do not read the option list like a menu unless they are unsure): "${step.text}". Then call diagnose with question_id ${step.id} and their answer (answer_id, or reply in their words). "Something else" needs their own words in reply.${hand}` };
+  }
+  if (step.type === 'safety') {
+    return { ...base, step: 'safety_hold', question_id: step.id, rule: step.rule.trigger, emergency: step.rule.emergency, options: step.options.map((o) => ({ answer_id: o.id, text: o.text })),
+      say_hint: `${pre || `Say now, calmly: ${step.rule.say} `}Emergency: ${step.rule.emergency}. Stay with them; ${step.rule.supervisor}.${hand || ' Call escalate (trigger not_safe, priority true).'} When the situation is resolved, call diagnose with question_id ${step.id} and the matching answer_id.` };
+  }
+  if (step.type === 'outcome') {
+    const b = step.booking;
+    const o = step.outcome;
+    const what = b.dispatch ? `Book it: call create_case (service is decided by the server: ${b.srvName}). ${b.pays && !/^nothing$/i.test(b.pays) ? `Before booking, tell them what is paid on the spot (${b.pays}) and ask if that is okay; pass paid_consent.` : ''}`
+      : b.hold ? `This needs the technical desk before anyone is sent (${b.srvName}): call create_case (it is held for an expert call-back) and tell them an expert will call within minutes.`
+        : b.kind === 'phone_fix' ? `Resolved on the phone: no partner is needed. Say you are glad it is working${CLOSING_TIPS[o.id] ? `, and advise: "${CLOSING_TIPS[o.id]}"` : ''}. (Internal, never read out: ${o.name}.)`
+          : b.kind === 'workshop_referral' ? `Safe to drive to a workshop: no partner needed. Advise driving gently to the nearest workshop${CLOSING_TIPS[o.id] ? `, and: "${CLOSING_TIPS[o.id]}"` : ''}; if anything gets worse on the way, stop safely and call again. (Internal, never read out: ${o.name}.)`
+            : b.kind === 'scheduled' ? 'Service later (nobody at the vehicle / book for later): call create_case — it is held as scheduled and a colleague confirms the time.'
+              : `Enquiry (${o.name}): answer it; no partner needed.`;
+    return { ...base, step: 'outcome', outcome_id: o.id, outcome: o.name, confidence: o.confidence, service: b.srvName, alternative: b.altName, dispatch_class: b.dispatchClass, dispatch: b.dispatch, hold: !!b.hold,
+      say_hint: `${pre}${what} Confidence "${o.confidence}": never present a probable cause as certain.${hand}` };
+  }
+  return { ...base, step: 'error', say_hint: 'Continue with the usual questions and create_case.' };
+}
+
 const extId = (conversationId) => (conversationId ? `el:${conversationId}` : null);
 
 /* ------------------------------------------------------------------ *
@@ -464,7 +513,8 @@ function greetingIST() {
 }
 
 const ASK_TOW = { transmission: 'manual or automatic', drivetrain: 'is it 4x4 / AWD', wheels_roll: 'do all the wheels roll' };
-const vehLabel = (v) => `${v.makeModel}, number ending ${String(v.registration).replace(/\s/g, '').slice(-4)} (policy ${v.policy?.status || 'none'}${v.fuel ? `, ${v.fuel}` : ''}${v.transmission ? `, ${v.transmission}` : ''}${v.drivetrain === 'awd' ? ', 4x4/AWD' : ''}${v.towing ? `; if it needs towing: ${v.towing.method}${v.towing.ask?.length ? ` — before booking a tow ask: ${v.towing.ask.map((k) => ASK_TOW[k] || k).join(', ')}` : ''}` : ''})`;
+const CLS_LABEL = { '2w': 'two-wheeler, no stepney', '3w': 'three-wheeler', '4w': 'car', lcv: 'light commercial vehicle' };
+const vehLabel = (v) => `${v.makeModel}${CLS_LABEL[v.cls] ? ` [${CLS_LABEL[v.cls]}]` : ''}, number ending ${String(v.registration).replace(/\s/g, '').slice(-4)} (policy ${v.policy?.status || 'none'}${v.fuel ? `, ${v.fuel}` : ''}${v.transmission ? `, ${v.transmission}` : ''}${v.drivetrain === 'awd' ? ', 4x4/AWD' : ''}${v.towing ? `; if it needs towing: ${v.towing.method}${v.towing.ask?.length ? ` — before booking a tow ask: ${v.towing.ask.map((k) => ASK_TOW[k] || k).join(', ')}` : ''}` : ''})`;
 
 /** Builds the initiation payload for a phone number (inbound, or our own callback / outbound call). */
 export async function initiationFor(phoneRaw, { purpose = 'inbound' } = {}) {
@@ -671,6 +721,37 @@ const TOOLS = {
     }
   },
 
+  /**
+   * Playbook probing, one step per call: record the caller's answer to the step just asked, get the next step.
+   * The server keeps the answers of this call, so the agent only passes the latest one.
+   */
+  async diagnose(p) {
+    const st = callState(p.conversation_id);
+    st.probe ||= { answers: [], misses: 0, said: [] };
+    const veh = await callVehicle(p, st);
+    const words = `${p.reply || ''} ${p.problem_words || ''}`;
+    if (p.problem_words) st.probe.words = String(p.problem_words).slice(0, 300);
+    const raise = detectSafety(words).filter((x) => x === 'SAF-17' || x === 'SAF-18');
+    st.probe.raise = [...new Set([...(st.probe.raise || []), ...raise])];
+    const at = new Date().toISOString();
+    const lr = st.locationToken ? await journey.getLocationRequest(st.locationToken).catch(() => null) : null;
+    const ctx = { vehicleId: veh?.id || null, complaint: p.complaint || st.probe.complaint || null, text: st.probe.words || '', location: !!(lr && lr.lat != null) };
+    let step = await probe.nextStep({ ...ctx, answers: st.probe.answers });
+    if (p.question_id && step.id === p.question_id && (p.answer_id || p.reply)) {
+      const id = step.options.some((o) => o.id === p.answer_id) ? p.answer_id : matchAnswer(step, p.reply || p.answer_id);
+      if (!id) {
+        st.probe.misses += 1;
+        if (st.probe.misses >= 2) return { step: 'handoff', escalate: true, say_hint: 'Two answers were not understood: apologise briefly and call escalate with trigger not_understood_twice.' };
+        return { ...voiceStep(step, st), not_understood: true, say_hint: `That answer did not match. Ask "${step.text}" again in simpler words, giving the choices.` };
+      }
+      st.probe.misses = 0;
+      if (step.id === 'U-09') st.probe.complaint = step.options.find((o) => o.id === id)?.complaint || null;
+      st.probe.answers.push({ q: step.id, a: id, ...(p.reply ? { text: String(p.reply).slice(0, 300) } : {}), at });
+      step = await probe.nextStep({ ...ctx, complaint: st.probe.complaint || ctx.complaint, answers: st.probe.answers });
+    }
+    return voiceStep(step, st);
+  },
+
   async create_case(p) {
     const st = callState(p.conversation_id);
     const callerMobile = p.session?.k === 'c' ? p.session.phone : normalizeMobile(p.registered_mobile || st.verifiedMobile || p.caller_id);
@@ -688,7 +769,18 @@ const TOOLS = {
     const lr = token ? await journey.getLocationRequest(token) : null;
     if (!lr || lr.lat == null) return { created: false, error: 'location', say_hint: 'Location is not confirmed yet — get it via WhatsApp link or a landmark first.' };
     const code = SERVICE_CODES.includes(String(p.service).toUpperCase()) ? String(p.service).toUpperCase() : 'OTHER_MECHANICAL';
-    const issue = p.movable === 'no' && code === 'BREAKDOWN' ? 'breakdown' : issueForService(code);
+    // Playbook: what is booked comes from the probing outcome of this call (diagnose), not from the agent's own pick.
+    let pb = null;
+    if (st.probe?.answers?.length) {
+      try {
+        pb = await probe.bookingFromProbe(vehicle.id, { answers: st.probe.answers, complaint: st.probe.complaint, raise: st.probe.raise }, { channel: 'voice' });
+      } catch (e) {
+        if (e.code === 'probe_incomplete') return { created: false, error: 'probe_incomplete', next_question: e.details?.next, say_hint: 'The probing questions are not finished: call diagnose and ask the next question first.' };
+        if (e.code === 'no_dispatch') return { created: false, error: 'no_dispatch', outcome: e.details?.outcome?.name, say_hint: 'This outcome needs no partner (phone fix, workshop referral or enquiry): follow the diagnose say_hint instead of booking.' };
+        throw e;
+      }
+    }
+    const issue = pb ? pb.issue : p.movable === 'no' && code === 'BREAKDOWN' ? 'breakdown' : issueForService(code);
     // Tow-method facts (playbook vehicle master): only what the customer actually said; "unknown" stays empty.
     const pick = (x, ok) => (ok.includes(String(x || '').toLowerCase()) ? String(x).toLowerCase() : null);
     const tow = {
@@ -717,7 +809,11 @@ const TOOLS = {
           drop: { kind: 'workshop' }, description: String(p.summary || '').slice(0, 500) || undefined,
           remarks: ['Booked on the voice helpline (AI agent)', owner && owner.mobile !== callerMobile ? `Identity verified by OTP to the policy mobile ending ${owner.mobile.slice(-4)}; caller ${mask(callerMobile)}` : null, p.safe === 'no' ? 'NOT SAFE — priority' : null, ...qa.map((x) => `${x.q} ${x.a}`)].filter(Boolean).join(' · ').slice(0, 2000),
           extRef: key, whatsapp: isIndianMobile(callerMobile) ? callerMobile : mobile,
-          intake: { channel: 'voice', summary: String(p.summary || '').slice(0, 500), service: SERVICES[ISSUES[issue]?.svc]?.short || code, language: p.language === 'en' ? 'en' : 'hi', emergency: p.safe === 'no', answers: qa, tow, location: { address: lr.address, lat: lr.lat, lng: lr.lng, source: 'voice_link' }, at: new Date().toISOString() },
+          hold: pb?.hold || null,
+          intake: { channel: 'voice', summary: String(p.summary || '').slice(0, 500), service: pb?.result.booking.srvName || SERVICES[ISSUES[issue]?.svc]?.short || code, language: p.language === 'en' ? 'en' : 'hi', emergency: p.safe === 'no', answers: qa, tow: { ...tow, ...(pb?.tow || {}) }, location: { address: lr.address, lat: lr.lat, lng: lr.lng, source: 'voice_link' }, at: new Date().toISOString(),
+            ...(pb ? { probe: pb.intakeProbe, priority: pb.priority || null } : {}),
+            ...(p.emotion ? { emotion: { emotion: String(p.emotion).slice(0, 30), intensity: Math.max(0, Math.min(3, Number(p.emotion_intensity) || 0)), trend: 'stable', signals: '', handover_reason: null, probes_deferred: [] } } : {}),
+            ...(p.paid_consent ? { consent: { items: String(p.paid_consent).slice(0, 200), at: new Date().toISOString() } } : {}) },
         }, { source: 'voice', actor: 'bot:voice' });
         caseId = created.id;
       } catch (e) {
@@ -731,6 +827,7 @@ const TOOLS = {
     await db.query(`UPDATE location_requests SET case_id = $2 WHERE token = $1`, [token, caseId]);
     await journey.promiseEta(caseId); // internal search SLA only — the customer hears the partner's ETA on the status call
     if (p.safe === 'no') await journey.flagSafety(caseId, { reason: 'Customer said they are not at a safe place (call)' });
+    else if (pb?.priority) await journey.flagSafety(caseId, { reason: `Playbook ${pb.intakeProbe.safety.map((x) => x.id).join(', ') || pb.priority}: priority` }).catch(() => {});
     journey.logInteraction({ extId: extId(p.conversation_id), caseId, phone: p.caller_id, channel: 'voice' }).catch(() => {});
     return {
       created: true, case_id: caseId, case_id_spoken: digitsEn(caseId.slice(-4)), eta_minutes: null,
@@ -771,9 +868,17 @@ const TOOLS = {
 
   async cancel_case(p) {
     if (!p.case_id) return { ok: false, say_hint: 'Which request? Call get_case_status first.' };
-    if (!p.confirmed) return { ok: false, say_hint: 'Confirm the reason and that they really want to cancel, then call again with confirmed=true.' };
+    // Playbook NB-02: reason from the fixed list; "waiting too long" gets one offer to escalate before cancelling.
+    const rc = CANCEL_REASONS.find((x) => x.id === p.reason_code) || null;
+    const st = callState(p.conversation_id);
+    if (rc?.id === 'waiting' && !st.cancelEscalationOffered) {
+      st.cancelEscalationOffered = true;
+      return { ok: false, offer_escalation: true, say_hint: 'Before cancelling, offer once: "Main abhi supervisor ko de rahi hoon taaki jaldi partner pahunche — kya cancel karne ke bajaye main yeh karun?" If they agree, call escalate (trigger customer_request). If they still want to cancel, call cancel_case again.' };
+    }
+    if (!p.confirmed) return { ok: false, say_hint: 'Confirm the reason (started itself / own help / waiting too long / charges / other) and that they really want to cancel, then call again with confirmed=true.' };
     try {
-      await cases.cancelCase(p.case_id, { by: 'customer', actorId: null, reason: String(p.reason || 'Cancelled on call').slice(0, 200) });
+      await cases.cancelCase(p.case_id, { by: 'customer', actorId: null, reason: `${rc ? rc.label : 'Other'}${p.reason ? ` — ${String(p.reason).slice(0, 150)}` : ''}` });
+      if (rc?.id === 'started') return { ok: true, say_hint: 'Confirm it is cancelled. Since it started by itself, advise a dealer check if any warning light is still on.' };
     } catch (e) {
       return { ok: false, error: e.code, say_hint: e.code === 'too_late' ? 'The partner has already reached them — offer to connect a colleague.' : e.message };
     }

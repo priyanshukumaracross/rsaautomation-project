@@ -165,6 +165,11 @@ export function towPlan(v = {}, cond = {}) {
     if (fleet.includes('UL')) notes.push('Under-lift only with the front (driven) wheels lifted, in neutral, handbrake off.');
   }
 
+  if (cond.flatbed) {
+    // The probing outcome makes the flatbed mandatory (brake / gearbox failure, wrong fuel, EV): never an under-lift.
+    fleet = fleet.filter((k) => k !== 'UL');
+    if (!fleet.length) fleet = cls === '2w' ? ['2W FBT'] : ['4W FBT'];
+  }
   if (wheelsBad) {
     // A wheel that does not roll can never go on an under-lift.
     fleet = fleet.filter((k) => k !== 'UL');
@@ -198,5 +203,8 @@ export function towConditions(c = {}) {
     stuck: t.stuck === true || /^(ditch|drain|mud|basement|overturned|water|yes)$/i.test(String(t.stuck || '')) || /\b(ditch|drain|nala|naala|khai|gaddha|overturn|palat)/i.test(answers),
     accident: c.issue === 'accident' || c.service === 'accident',
     steeringLocked: yes(t.steering_locked),
+    // Playbook outcome said flatbed mandatory (SRV-TFB / SRV-TEV / SRV-WFA) or extraction only (SRV-WIN).
+    flatbed: t.flatbed === true,
+    extractOnly: t.extract_only === true,
   };
 }

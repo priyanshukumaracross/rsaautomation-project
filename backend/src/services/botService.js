@@ -10,12 +10,13 @@
  */
 import { db, json } from '../db/index.js';
 import { config } from '../config.js';
-import { ISSUES, PLAN_PRODUCT, EVENTS, normalizeMobile, normPlate, towPlan } from '@rsa/shared';
+import { ISSUES, PLAN_PRODUCT, EVENTS, normalizeMobile, normPlate, towPlan, vehicleClass } from '@rsa/shared';
 import { toCrm } from '../realtime/hub.js';
 import { log } from '../lib/logger.js';
 import { HttpError, badRequest, notFound } from '../lib/errors.js';
 import { plansForCustomer } from './planService.js';
 import { trackUrl, assignmentExtras, feedbackDone } from './journeyService.js';
+import { bookingFromProbe } from './probeService.js';
 
 export const WA_EVENT = EVENTS.CRM_WA; // Socket.IO event for the CRM WhatsApp inbox
 
@@ -47,6 +48,8 @@ async function customerView(c) {
       makeModel: `${v.make} ${v.model}`.trim(),
       fuel: v.fuel || '',
       kind: v.kind,
+      // '2w' | '3w' | '4w' | 'lcv' — the bot asks vehicle-specific questions (a scooter has no stepney).
+      cls: vehicleClass(v),
       transmission: v.transmission || '',
       drivetrain: v.drivetrain || '',
       // Playbook vehicle master: how it is towed if it comes to that, and what is still worth asking.
@@ -103,6 +106,7 @@ const ISSUE_FOR = {
   FUEL: 'fuel',
   KEY_LOCKOUT: 'key',
   OTHER_MECHANICAL: 'other',
+  REPAIR: 'repair',
 };
 export const issueForService = (code) => ISSUE_FOR[String(code || '').toUpperCase()] || 'other';
 
@@ -146,6 +150,16 @@ export async function listOpenCases(customerId) {
   return rows.map(botCaseView);
 }
 
+/** Emotion fields (playbook pp. 24–25): emotion, intensity 0–3, signals, trend, handover_reason, probes_deferred. */
+export function emotionOf(e = {}) {
+  return {
+    emotion: String(e.emotion || 'calm').slice(0, 30), intensity: Math.max(0, Math.min(3, Number(e.intensity) || 0)),
+    signals: String(e.signals || '').slice(0, 200), trend: ['improving', 'stable', 'worsening'].includes(e.trend) ? e.trend : 'stable',
+    handover_reason: e.handover_reason ? String(e.handover_reason).slice(0, 120) : null,
+    probes_deferred: Array.isArray(e.probes_deferred) ? e.probes_deferred.slice(0, 20).map(String) : [],
+  };
+}
+
 /** Bot case payload → createCase() input. */
 export async function caseInputFromBot(body) {
   const customerId = Number(body?.customer?.id);
@@ -167,19 +181,34 @@ export async function caseInputFromBot(body) {
     .map((a) => ({ q: String(a.question).slice(0, 200), a: String(a.answer).slice(0, 300) }));
   const answers = qa.map((x) => `${x.q} ${x.a}`);
   const chat = String(body?.channel || '').toLowerCase() === 'chat';
-  const remarks = [
+  const remarksExtra = [];
+  const remarks = () => [
     chat ? 'Booked via AI chat assistant' : 'Booked on WhatsApp',
     body?.priority ? 'EMERGENCY — customer may be in danger' : null,
+    ...remarksExtra,
     ...answers,
   ].filter(Boolean).join(' · ').slice(0, 2000);
 
+  // Playbook probing: the API replays the bot's answers through the same engine and books what the outcome says.
+  const pb = body?.probe ? await bookingFromProbe(vehicle.id, body.probe, { channel: chat ? 'chat' : 'whatsapp' }) : null;
+  if (body?.consent && typeof body.consent === 'object') {
+    // Paid items stated before dispatch and the customer's yes (playbook: "states the charge … and records consent").
+    remarksExtra.push(`Customer agreed to pay: ${String(body.consent.items || '').slice(0, 200)}`);
+  }
+  if (Array.isArray(body?.vehicleFacts?.answers)) {
+    const f = body.vehicleFacts;
+    const tx = ['manual', 'automatic'].includes(f.transmission) ? f.transmission : null;
+    const dt = ['2wd', 'awd'].includes(f.drivetrain) ? f.drivetrain : null;
+    if (tx || dt) await db.query('UPDATE vehicles SET transmission = COALESCE(transmission, $2), drivetrain = COALESCE(drivetrain, $3) WHERE id = $1', [vehicle.id, tx, dt]);
+  }
   return {
     vehicleId: vehicle.id,
-    issue: issueForService(body?.service?.code),
+    issue: pb ? pb.issue : issueForService(body?.service?.code),
+    hold: pb?.hold || null,
     loc: { line1: address || 'Location shared on WhatsApp', ...(hasCoords ? { lat, lng } : {}) },
     drop: { kind: 'workshop' },
     description: String(body?.summary || '').slice(0, 500) || undefined,
-    remarks,
+    remarks: remarks(),
     whatsapp: normalizeMobile(body?.customer?.whatsapp || body?.customer?.phone) || null,
     customerId,
     source: chat ? 'chat' : 'whatsapp',
@@ -190,6 +219,12 @@ export async function caseInputFromBot(body) {
       language: body?.language === 'hi' ? 'hi' : 'en',
       emergency: !!body?.priority,
       answers: qa,
+      // Tow conditions the bot established (e.g. a bent rim: the wheel does not roll → no under-lift).
+      ...(body?.tow && typeof body.tow === 'object' ? { tow: { ...(body.tow.wheels_roll === false ? { wheels_roll: false } : {}) } } : {}),
+      ...(pb?.tow ? { tow: { ...(body?.tow?.wheels_roll === false ? { wheels_roll: false } : {}), ...pb.tow } } : {}),
+      ...(pb ? { probe: pb.intakeProbe, priority: pb.priority || null, service: pb.result.booking.srvName } : {}),
+      ...(body?.emotion && typeof body.emotion === 'object' ? { emotion: emotionOf(body.emotion) } : {}),
+      ...(body?.consent && typeof body.consent === 'object' ? { consent: { items: String(body.consent.items || '').slice(0, 200), amount: Number(body.consent.amount) || null, at: new Date().toISOString() } } : {}),
       location: { address: address || null, lat: hasCoords ? lat : null, lng: hasCoords ? lng : null, source: loc.source || null },
       at: new Date().toISOString(),
     },

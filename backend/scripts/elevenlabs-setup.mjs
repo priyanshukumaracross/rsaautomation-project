@@ -78,7 +78,15 @@ const CUSTOMER_TOOLS = [
   tool('check_location', 'Has the location arrived (link, or GPS shared by the app at call start)? Returns the address to read back.', { token: str('Token from send_location_request (optional)') }, [], { preSpeech: 'off' }),
   tool('confirm_location', 'Customer confirmed (correct=true) or corrected (correct=false + landmark) the read-back location.', { correct: bool('true if the address is right'), landmark: str('Corrected landmark / area when correct=false') }, ['correct']),
   tool('locate_landmark', 'No WhatsApp / no data: find a spoken landmark, road or area and return an address to read back.', { landmark: str('Landmark, road, area and city as spoken') }, ['landmark'], { preSpeech: 'force', timeout: 15 }),
-  tool('create_case', 'Register the request after verify, confirmed location, safety and what happened. Returns the case id and the ETA to promise.', {
+  tool('diagnose', 'Playbook probing, one step at a time: pass the question you just asked (question_id) and the caller\'s answer (answer_id from the options, or reply in their words); get the next question, a safety instruction to say, or the outcome with the service to book. Call it first with problem_words (their own description) after verification. Never skip a question it returns.', {
+    question_id: str('The question_id you just asked (from the previous diagnose result)'),
+    answer_id: str('The matching answer_id from that question\'s options, if clear'),
+    reply: str('What the caller said, in their words (always pass it; required for "Something else")'),
+    problem_words: str('The caller\'s own description of the problem (first call)'),
+    complaint: str('Complaint code C01–C23 if you are sure (else leave empty: the server classifies problem_words)'),
+    vehicle_registration: str('Registration of the vehicle, if the caller has more than one'),
+  }, [], { preSpeech: 'off', timeout: 10 }),
+  tool('create_case', 'Register the request after verify, confirmed location and the diagnose outcome says dispatch / hold / scheduled. The service is decided from the diagnose answers of this call. Returns the case id.', {
     registered_mobile: str('Verified registered mobile, if not the caller ID'),
     vehicle_registration: str('Registration (or its last 4 digits) of the vehicle'),
     service: SERVICE, summary: str('One-line description in the customer\'s words'),
@@ -88,10 +96,13 @@ const CUSTOMER_TOOLS = [
     drivetrain: str('Cars being towed: 2wd / awd (4x4 or AWD) / unknown'),
     wheels_roll: str('Towing: do all the wheels roll freely? yes / no / unknown'),
     stuck: str('none / ditch / drain / mud / basement / overturned / water — when the vehicle has to be pulled out first'),
+    paid_consent: str('Paid items the caller agreed to before dispatch (e.g. "winch extraction ₹1,500", "new battery"), if any'),
+    emotion: str('Caller emotion now: angry, frustrated, annoyed, scared, anxious, exhausted, distressed, confused, embarrassed, sceptical, calm, rushed, grateful, abusive, possibly unwell'),
+    emotion_intensity: num('0 neutral, 1 mild, 2 strong, 3 severe'),
   }, ['service', 'movable', 'safe'], { preSpeech: 'force', timeout: 20, sound: true }),
   tool('get_case_status', `Live status + ETA of an open request; re-sends the tracking link ${LINK_WHERE}.`, { case_id: str('Case id if known') }),
   tool('update_case', 'Change the location (after a new link / landmark), on-site contact number or language.', { case_id: str('Case id'), onsite_contact: str('Number of the person at the vehicle'), language: str('hi or en') }, ['case_id']),
-  tool('cancel_case', 'Cancel after confirming the reason. Call with confirmed=true only after the customer confirms.', { case_id: str('Case id'), reason: str('Reason in a few words'), confirmed: bool('Customer confirmed') }, ['case_id', 'confirmed']),
+  tool('cancel_case', 'Cancel after asking why (fixed list). "waiting" gets one escalation offer first. Call with confirmed=true only after the customer confirms.', { case_id: str('Case id'), reason_code: str('started | own_help | waiting | charges | duplicate | other'), reason: str('Their words, briefly'), confirmed: bool('Customer confirmed') }, ['case_id', 'confirmed']),
   tool('escalate', WEB ? 'Hand the case to a human with the AI summary; a colleague continues in the app chat.' : 'Hand the case to a human with the AI summary, then transfer.', {
     case_id: str('Case id if any'), trigger: str('not_safe | asked_human_twice | abusive_or_distressed | not_understood_twice | legal_medical_police | customer_request'),
     reason: str('One line'), priority: bool('true when safety is involved'),

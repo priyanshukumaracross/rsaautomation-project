@@ -3,6 +3,7 @@ import { useV, myCase, ACTIVE } from './store.js';
 import { api } from './lib/api.js';
 import { SND } from './lib/sound.js';
 import { win, dispatchTotal } from './lib/sla.js';
+import { useState } from 'react';
 import { Ic, st, Plate, V, cx } from './ui/kit.jsx';
 
 const toastErr = (e) => V().showToast(e.message, e.code === 'network' ? 'wifiOff' : 'alert');
@@ -125,14 +126,54 @@ export function releaseSheet(id) {
   );
 }
 
+/* ---------------- technician finding (playbook: mandatory before closure) ---------------- */
+const CONFIRMED_BY = [['in_person', 'Customer confirmed in person'], ['callback', 'Confirmed on a call'], ['otp', 'Confirmed by OTP'], ['no', 'Customer not satisfied / not confirmed']];
+
+function FindingSheet({ c, onSubmit }) {
+  const p = c.playbook || {};
+  const services = [p.service, p.alternative, 'Towing', 'Other'].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i);
+  const [f, setF] = useState({ matched: 'yes', issueText: '', serviceDone: p.service || services[0], parts: '', customerPaid: '', equipmentRight: true, equipmentNeeded: '', customerConfirmed: 'in_person' });
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  const ok = f.serviceDone && (f.matched === 'yes' || f.issueText.trim().length >= 3) && (f.equipmentRight || f.equipmentNeeded.trim().length >= 3);
+  return (
+    <><div className="grab" /><div className="stack" style={st('--g:12px')}>
+      <h2 className="h-l">What did you find?</h2>
+      <p className="sm muted" style={{ margin: 0 }}>Required before closing. It checks the bot's diagnosis{p.outcome ? ` (“${p.outcome}”)` : ''}.</p>
+      <div><b className="sm">Was the problem what we told you?</b>
+        <label className="radio"><input type="radio" name="fm" checked={f.matched === 'yes'} onChange={() => set('matched', 'yes')} />Yes, as diagnosed</label>
+        <label className="radio"><input type="radio" name="fm" checked={f.matched === 'no'} onChange={() => set('matched', 'no')} />No, something else</label></div>
+      {f.matched === 'no' && <textarea className="input" rows={2} placeholder="What was actually wrong?" value={f.issueText} onChange={(e) => set('issueText', e.target.value)} />}
+      <div><b className="sm">Service done</b>{services.map((x) => <label key={x} className="radio"><input type="radio" name="fs" checked={f.serviceDone === x} onChange={() => set('serviceDone', x)} />{x}</label>)}</div>
+      <input className="input" placeholder="Parts used (if any)" value={f.parts} onChange={(e) => set('parts', e.target.value)} />
+      <input className="input" placeholder="Customer paid (items and ₹, if any)" value={f.customerPaid} onChange={(e) => set('customerPaid', e.target.value)} />
+      <div><b className="sm">Was the right equipment sent?</b>
+        <label className="radio"><input type="radio" name="fe" checked={f.equipmentRight} onChange={() => set('equipmentRight', true)} />Yes</label>
+        <label className="radio"><input type="radio" name="fe" checked={!f.equipmentRight} onChange={() => set('equipmentRight', false)} />No</label></div>
+      {!f.equipmentRight && <input className="input" placeholder="What was needed? (e.g. flatbed, winch)" value={f.equipmentNeeded} onChange={(e) => set('equipmentNeeded', e.target.value)} />}
+      <div><b className="sm">Customer confirmation</b>{CONFIRMED_BY.map(([k, t]) => <label key={k} className="radio"><input type="radio" name="fc" checked={f.customerConfirmed === k} onChange={() => set('customerConfirmed', k)} />{t}</label>)}</div>
+      <button className="btn btn-primary" disabled={!ok} onClick={() => onSubmit({
+        ...(f.matched === 'no' ? { issueText: f.issueText.trim() } : p.issues?.[0] ? { issueId: p.issues[0] } : {}),
+        serviceDone: f.serviceDone, ...(f.parts.trim() ? { parts: f.parts.trim() } : {}), ...(f.customerPaid.trim() ? { customerPaid: f.customerPaid.trim() } : {}),
+        equipmentRight: f.equipmentRight, ...(!f.equipmentRight ? { equipmentNeeded: f.equipmentNeeded.trim() } : {}), customerConfirmed: f.customerConfirmed,
+      })}>Save and complete the case</button>
+      <button className="btn btn-ghost" onClick={() => V().closeSheet()}>Go back</button>
+    </div></>
+  );
+}
+
+function findingSheet(c) {
+  V().openSheet(<FindingSheet c={c} onSubmit={(finding) => { V().closeSheet(); advanceStatus(c.id, false, finding); }} />);
+}
+
 /* ---------------- status journey ---------------- */
-export async function advanceStatus(id, force = false) {
+export async function advanceStatus(id, force = false, finding = null) {
   const c = myCase(V(), id);
   if (!c) return;
   const n = nextCaseStatus(c.status, c.tow);
   const step = FLOW.find((f) => f.k === n);
+  if (n === 'completed' && c.findingRequired && !finding) return findingSheet(c);
   try {
-    const res = await api.post(`/api/vendor/cases/${id}/advance`, { force });
+    const res = await api.post(`/api/vendor/cases/${id}/advance`, { force, ...(finding ? { finding } : {}) });
     V().upsertCase(res);
     if (res.status === 'completed') {
       SND.done();
@@ -148,11 +189,12 @@ export async function advanceStatus(id, force = false) {
           <h2 className="h-l">{e.message}</h2>
           <p className="sm muted" style={{ margin: 0 }}>GPS shows the vehicle hasn't reached the {e.details?.status === 'reached' ? 'incident' : 'drop'} location yet. Mark it reached only if the driver is actually there — the update is flagged to Across Assist for review.</p>
           <button className="btn btn-primary" onClick={() => V().closeSheet()}>Keep driving</button>
-          <button className="btn btn-ghost" onClick={() => { V().closeSheet(); advanceStatus(id, true); }}>Mark reached anyway</button>
+          <button className="btn btn-ghost" onClick={() => { V().closeSheet(); advanceStatus(id, true, finding); }}>Mark reached anyway</button>
         </div></>,
       );
       return;
     }
+    if (e.code === 'finding_required') return findingSheet(c);
     toastErr(e);
     if (e.code === 'stale') V().loadAll().catch(() => {});
   }

@@ -140,6 +140,9 @@ export const ISSUES = {
   battery: { t: 'Battery dead', sub: "Vehicle won't start", ic: 'battery', service: 'Battery jump start on the spot', benefit: 'Battery Jump Start', tow: false, svc: 'battery' },
   fuel: { t: 'Out of fuel', sub: 'Up to 5 litres delivered', ic: 'fuel', service: 'Fuel delivery (up to 5 L, paid basis)', benefit: 'Fuel Delivery (up to 5 Ltr) – Paid basis', tow: false, svc: 'fuel' },
   key: { t: 'Lost my key', sub: 'Spare key arrangement', ic: 'key', service: 'Arrangement of spare key', benefit: 'Key Loss Support – Arrangement of spare key', tow: false, svc: 'key' },
+  // Playbook D3/D4 on-site services (SRV-MEC minor repair, SRV-ELE electrical, SRV-INS inspection, SRV-EVA / SRV-EVC EV help):
+  // a mechanic or technician fixes it where it stands — no tow. Booked by the bots from the probing outcome and by the CRM.
+  repair: { t: 'On-site repair', sub: 'A mechanic checks and fixes it on the spot', ic: 'wrench', service: 'Mechanic / inspection on the spot', benefit: 'Breakdown Support – on-site repair', tow: false, svc: 'repair' },
   other: { t: "Not sure what's wrong", sub: 'An expert will call you first, then send the right help', ic: 'help', service: 'Breakdown support over phone, then on-site help', benefit: 'Breakdown Support Over Phone', tow: true, svc: 'tow_bd' },
 };
 export const ISSUE_KEYS = Object.keys(ISSUES);
@@ -151,6 +154,7 @@ export const SERVICES = {
   battery: { t: 'Battery jump start', short: 'Jump start', ic: 'battery', tow: false, benefit: 'Battery Jump Start', base: 500 },
   fuel: { t: 'Fuel delivery (up to 5 L)', short: 'Fuel delivery', ic: 'fuel', tow: false, benefit: 'Fuel Delivery (up to 5 Ltr) – Paid basis', base: 400 },
   key: { t: 'Key loss — spare key', short: 'Key loss', ic: 'key', tow: false, benefit: 'Key Loss Support – Arrangement of spare key', base: 650 },
+  repair: { t: 'On-site repair / inspection', short: 'On-site repair', ic: 'wrench', tow: false, benefit: 'Breakdown Support – on-site repair', base: 600 },
 };
 export const SERVICE_KEYS = Object.keys(SERVICES);
 
@@ -162,6 +166,7 @@ export const PRICES = {
   battery: { car: 699, bike: 399, note: 'Jump start on the spot. A replacement battery, if needed, is extra.' },
   fuel: { car: 499, bike: 399, note: 'Delivery fee. Fuel (up to 5 litres) is paid separately at pump price.' },
   key: { car: 999, bike: 599, note: 'Arrangement fee. The cost of a new key, if any, is extra.' },
+  repair: { car: 799, bike: 449, note: 'Mechanic visit and labour on the spot. Parts, if needed, are extra and confirmed with you first.' },
   other: { car: 0, bike: 0, note: "Diagnosis over the phone is free. We'll confirm the price before sending help." },
 };
 export const priceFor = (issue, kind) => (PRICES[issue] ? PRICES[issue][kind === 'bike' ? 'bike' : 'car'] : 0);
@@ -185,6 +190,7 @@ export const CAPS = [
  */
 export function fleetTypesFor({ tow, kind, vehicle, cond }) {
   if (!tow) return ['RSR'];
+  if (cond?.extractOnly) return ['Hydra']; // playbook SRV-WIN without a tow: winch / crane extraction only
   if (vehicle && (vehicle.make || vehicle.model)) {
     const fleet = towPlan({ kind, ...vehicle }, cond || {}).fleet;
     // Extraction is a separate vehicle; the carrier is what the partner must have.
